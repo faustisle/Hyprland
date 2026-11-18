@@ -50,12 +50,30 @@ bool COutputCommitCoordinator::asyncEnabled() const {
         (m_monitor->m_output->commitCapabilities() & Aquamarine::IOutput::AQ_OUTPUT_COMMIT_CAPABILITY_QUEUED);
 }
 
+bool COutputCommitCoordinator::pipelineEnabled() const {
+    static auto PPIPELINE = CConfigValue<Config::INTEGER>("render:tearing_pipeline");
+
+    return *PPIPELINE && m_monitor && m_monitor->forceTearing() && asyncEnabled() && !m_monitor->m_directScanoutIsActive;
+}
+
 bool COutputCommitCoordinator::canBeginFrame() const {
+    if (!m_monitor || !m_monitor->m_output)
+        return !m_pending.has_value();
+
+    // Forced tearing: keep exactly one frame ahead of the flip that KMS is
+    // currently scanning out. Rendering only after the flip completes adds a
+    // full refresh of latency to every input event; with a frame queued the
+    // backend can be handed the next image the instant the flip is done.
+    // Direct scanout is excluded: a client buffer cannot be handed over while
+    // KMS is busy, so pipelining would force a composed frame and drop DS.
+    if (pipelineEnabled() && (!m_pending || m_pending->kind != FRAME_DIRECT_SCANOUT))
+        return !m_queued.has_value();
+
     // Render only when KMS has room for another commit. Rendering ahead of the
     // in-flight flip does not lower latency (the frame cannot be handed to the
     // backend until the flip completes) and the backend refuses commits while a
     // flip is armed, so it only burns GPU time and buffers.
-    if (m_monitor && m_monitor->m_output && m_monitor->m_output->pendingPageFlip())
+    if (m_monitor->m_output->pendingPageFlip())
         return false;
 
     return !m_pending.has_value();
@@ -146,6 +164,12 @@ COutputCommitCoordinator::eSubmitResult COutputCommitCoordinator::submitFrame(SF
             PROTO::presentation->discardUntagged(m_monitor->m_self.lock());
         return SUBMIT_FAILED;
     }
+
+    // Forced tearing pipelines one frame ahead (see canBeginFrame): let the
+    // backend deliver frame events while a flip is still armed so the next
+    // frame can be rendered and then submitted at flip-done. Direct scanout
+    // stays single-buffered because the client buffer cannot be handed over.
+    m_monitor->m_output->setPipelinedFrames(pipelineEnabled() && frame.kind != FRAME_DIRECT_SCANOUT);
 
     const auto CAPS = m_monitor->m_output->commitCapabilities();
 

@@ -90,7 +90,13 @@ if(CMAKE_BUILD_TYPE MATCHES Debug OR CMAKE_BUILD_TYPE MATCHES DEBUG)
   set(BUILD_TESTING ON)
 else()
   add_compile_options(-O3)
-  message(STATUS "Configuring Hyprland in Release with CMake")
+  # Personal, machine-local build: tune for the host CPU and drop unused code.
+  # Rebuild after moving the install to a different machine.
+  add_compile_options(
+    -march=native -mtune=native -pipe -fno-plt -fomit-frame-pointer
+    -fno-semantic-interposition -ffunction-sections -fdata-sections)
+  add_link_options(-Wl,-O1,--gc-sections,--as-needed,-z,now)
+  message(STATUS "Configuring Hyprland in Release with CMake (native, gc-sections)")
   set(BUILD_TESTING OFF)
 endif()
 

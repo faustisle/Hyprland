@@ -309,7 +309,10 @@ void CCompositor::initServer(std::string socketName, int socketFd) {
 
     Aquamarine::SBackendOptions           options{};
     SP<Hyprutils::CLI::CLoggerConnection> conn = makeShared<Hyprutils::CLI::CLoggerConnection>(Log::logger->hu());
-    conn->setLogLevel(Log::DEBUG);
+    // Aquamarine bypasses the Hyprland log gate, so its per-frame DEBUG lines
+    // used to be formatted and written even with debug:disable_logs. Only keep
+    // them when tracing; warnings and errors are still always reported.
+    conn->setLogLevel(Env::isTrace() ? Hyprutils::CLI::LOG_TRACE : Hyprutils::CLI::LOG_WARN);
     conn->setName("aquamarine");
     options.logConnection = std::move(conn);
 

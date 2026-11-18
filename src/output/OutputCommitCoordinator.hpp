@@ -68,6 +68,7 @@ namespace Monitor {
 
       private:
         bool          canSubmitAsync(const SFrame& frame) const;
+        bool          pipelineEnabled() const;
         eSubmitResult submitSynchronously(SFrame&& frame);
         eSubmitResult submitFrame(SFrame&& frame);
         eSubmitResult deferFrame(SFrame&& frame);

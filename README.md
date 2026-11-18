@@ -12,6 +12,39 @@ hl.config({
     }
 })
 ```
+
+## Building (machine-local)
+
+The build is tuned for this fork's target machine: `-march=native`, `-O3`,
+`-fno-plt`, function/data sections and `--gc-sections`. Build directories are
+disposable; delete `build/` if a stale CMake cache gets in the way. Aquamarine
+must be installed **before** Hyprland is configured.
+
+```sh
+# 1. aquamarine
+cd aquamarine
+cmake --no-warn-unused-cli -DCMAKE_BUILD_TYPE:STRING=Release -DCMAKE_INSTALL_PREFIX:PATH=/usr -S . -B ./build
+cmake --build ./build --config Release --target all -j2
+sudo cmake --install ./build
+
+# 2. Hyprland (hyprpm/tests are not built)
+cd ../Hyprland
+cmake --no-warn-unused-cli -DCMAKE_BUILD_TYPE:STRING=Release -DCMAKE_INSTALL_PREFIX:PATH=/usr -DNO_HYPRPM=ON -S . -B ./build
+cmake --build ./build --config Release --target all -j2
+sudo cmake --install ./build
+```
+
+Latency defaults in this build:
+
+- `general:force_tearing` and `render:async_commit` default to on.
+- Forced tearing pipelines one frame ahead of the in-flight flip
+  (`render:tearing_pipeline`, on by default). Set it to `0` to trade latency
+  for less GPU work.
+- `misc:transaction_timeout` defaults to `0`, so layout changes are published
+  immediately. Set it to `50` to restore the old wait-for-client behaviour.
+- `HYPRLAND_TEARING_STATS=1` prints per-output tearing/submit/flip latency
+  statistics once per second.
+
 ### Special thanks to the [urayde/niri](https://github.com/urayde/niri) fork for being the main inspiration for this.
 
 ##

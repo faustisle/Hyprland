@@ -72,7 +72,11 @@ void CWindow::stageGeometry(const CBox& box) {
 }
 
 bool CWindow::canStageGeometry() const {
-    return mapped() && !m_geometryTransactionsBlocked && !backend().traits().overrideRedirect;
+    static const auto PTIMEOUT = CConfigValue<Config::INTEGER>("misc:transaction_timeout");
+    // A zero timeout means transactions are disabled: geometry is applied
+    // immediately, which is what this latency-focused fork wants by default.
+    // Keep in-flight presentation changes until the existing batch can publish.
+    return (*PTIMEOUT > 0 || m_pendingGeometry) && mapped() && !m_geometryTransactionsBlocked && !backend().traits().overrideRedirect;
 }
 
 void CWindow::flushPendingGeometry() {

@@ -183,11 +183,11 @@ std::vector<SP<IValue>> Values::getConfigValues() {
         MS<Int>("general:extend_border_grab_area", "extends the area around the border where you can click and drag on, only used when general:resize_on_border is on.", 15,
                 {.min = 0, .max = 100}),
         MS<Bool>("general:hover_icon_on_border", "show a cursor icon when hovering over borders, only used when general:resize_on_border is on.", true),
-        MS<Bool>("general:allow_tearing", "master switch for allowing tearing to occur.", false),
+        MS<Bool>("general:allow_tearing", "master switch for allowing tearing to occur.", true),
         MS<Bool>("general:force_tearing",
                  "experimental: force tearing on every output frame, even outside of fullscreen windows. Requires a DRM backend with async "
                  "page-flip support; implies render:async_commit and software cursors.",
-                 false, {.refresh = Supplementary::REFRESH_MONITOR_STATES}),
+                 true, {.refresh = Supplementary::REFRESH_MONITOR_STATES}),
         MS<Int>("general:resize_corner", "force floating windows to use a specific corner when being resized (1-4 going clockwise from top left, 0 to disable)", 0,
                 {.min = 0, .max = 4, .map = OptionMap{{"disable", 0}, {"top_left", 1}, {"top_right", 2}, {"bottom_right", 3}, {"bottom_left", 4}}}),
         MS<Bool>("general:snap:enabled", "enable snapping for floating windows", false),
@@ -613,6 +613,9 @@ std::vector<SP<IValue>> Values::getConfigValues() {
         MS<String>("misc:bell_sound", "path to custom wav/ogg system bell. `none` or an empty string mute it. `default` uses the system's current one.", "default"),
         MS<Int>("misc:new_float_force_onscreen", "whether new floating windows must be placed fully/partially on-screen", 2),
         MS<Int>("misc:float_force_onscreen", "whether existing floating windows must remain fully/partially on-screen", 0),
+        // Latency-first default for this fork: publish layout changes immediately
+        // instead of waiting up to a refresh for clients to reconfigure.
+        MS<Int>("misc:transaction_timeout", "in ms, how long to wait for clients to update before forcing the new layout. 0 disables transactions", 0, {.min = 0, .max = 250}),
 
         /*
          * layer:
@@ -667,17 +670,21 @@ std::vector<SP<IValue>> Values::getConfigValues() {
          * render:
          */
 
-        MS<Int>("render:direct_scanout", "Enables direct scanout.", 0, {.min = 0, .max = 2, .map = OptionMap{{"disable", 0}, {"enable", 1}, {"auto", 2}}}),
+        MS<Int>("render:direct_scanout", "Enables direct scanout.", 2, {.min = 0, .max = 2, .map = OptionMap{{"disable", 0}, {"enable", 1}, {"auto", 2}}}),
         MS<Bool>("render:expand_undersized_textures", "Whether to expand textures that have not yet resized to be larger.", true),
         MS<Bool>("render:xp_mode", "Disable back buffer and bottom layer rendering.", false),
         MS<Int>("render:ctm_animation", "Whether to enable a fade animation for CTM changes.", 2,
                 {.min = 0, .max = 2, .map = OptionMap{{"disable", 0}, {"enable", 1}, {"auto", 2}}}),
         MS<Bool>("render:cm_enabled", "Enable Color Management pipelines (requires restart to fully take effect)", true),
         MS<Bool>("render:send_content_type", "Report content type to allow monitor profile autoswitch", true),
-        MS<Int>("render:cm_auto_hdr", "Auto-switch to hdr mode when fullscreen app is in hdr", 1,
+        MS<Int>("render:cm_auto_hdr", "Auto-switch to hdr mode when fullscreen app is in hdr", 0,
                 {.min = 0, .max = 2, .map = OptionMap{{"disable", 0}, {"hdr", 1}, {"hdredid", 2}}}),
         MS<Bool>("render:new_render_scheduling", "enable new render scheduling, which should improve FPS on underpowered devices.", false),
-        MS<Bool>("render:async_commit", "Submit eligible output commits asynchronously.", false),
+        MS<Bool>("render:async_commit", "Submit eligible output commits asynchronously.", true),
+        MS<Bool>("render:tearing_pipeline",
+                 "with general:force_tearing, render one frame ahead of the in-flight flip so the next image is submitted at flip-done instead of "
+                 "after it. Trades some GPU work for lower input-to-photon latency.",
+                 true),
         MS<Int>("render:non_shader_cm", "Enable CM without shader.", 3, {.min = 0, .max = 3, .map = OptionMap{{"disable", 0}, {"always", 1}, {"ondemand", 2}, {"ignore", 3}}}),
         MS<String>("render:cm_sdr_eotf", "Default transfer function for displaying SDR apps.", "default"),
         MS<Bool>("render:commit_timing_enabled", "Enable commit timing proto. Requires restart", true),
@@ -699,7 +706,7 @@ std::vector<SP<IValue>> Values::getConfigValues() {
          */
 
         MS<Bool>("cursor:invisible", "don't render cursors", false),
-        MS<Int>("cursor:no_hardware_cursors", "disables hardware cursors.", 2, {.min = 0, .max = 2, .map = OptionMap{{"Disabled", 0}, {"Enabled", 1}, {"Auto", 2}}}),
+        MS<Int>("cursor:no_hardware_cursors", "disables hardware cursors.", 1, {.min = 0, .max = 2, .map = OptionMap{{"Disabled", 0}, {"Enabled", 1}, {"Auto", 2}}}),
         MS<Int>("cursor:no_break_fs_vrr", "disables scheduling new frames on cursor movement for fullscreen apps with VRR enabled.", 2,
                 {.min = 0, .max = 2, .map = OptionMap{{"disable", 0}, {"enable", 1}, {"auto", 2}}}),
         MS<Int>("cursor:min_refresh_rate", "minimum refresh rate for cursor movement when no_break_fs_vrr is active.", 24, {.min = 10, .max = 500}),
@@ -730,8 +737,8 @@ std::vector<SP<IValue>> Values::getConfigValues() {
          * ecosystem:
          */
 
-        MS<Bool>("ecosystem:no_update_news", "disable the popup that shows up when you update hyprland to a new version.", false),
-        MS<Bool>("ecosystem:no_donation_nag", "disable the popup that shows up twice a year encouraging to donate.", false),
+        MS<Bool>("ecosystem:no_update_news", "disable the popup that shows up when you update hyprland to a new version.", true),
+        MS<Bool>("ecosystem:no_donation_nag", "disable the popup that shows up twice a year encouraging to donate.", true),
         MS<Bool>("ecosystem:enforce_permissions", "whether to enable permission control.", false),
 
         /*

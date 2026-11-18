@@ -1,6 +1,8 @@
 #include "MonitorWindowTransaction.hpp"
 
 #include "Monitor.hpp"
+#include "../config/ConfigValue.hpp"
+#include "../config/shared/Types.hpp"
 #include "../desktop/view/window/Window.hpp"
 #include "../managers/eventLoop/EventLoopManager.hpp"
 #include "../protocols/core/Compositor.hpp"
@@ -40,8 +42,10 @@ bool CMonitorWindowTransaction::queue(PHLWINDOW window, const CBox& box) {
     window->m_pendingGeometry->warp = WARP;
 
     if (!QUEUED) {
-        if (m_pending.empty())
-            m_timeout->updateTimeout(std::chrono::milliseconds(50));
+        static const auto PTIMEOUT = CConfigValue<Config::INTEGER>("misc:transaction_timeout");
+
+        if (m_pending.empty() && *PTIMEOUT > 0)
+            m_timeout->updateTimeout(std::chrono::milliseconds(*PTIMEOUT));
 
         m_pending.emplace_back(window);
         window->m_geometryTransaction = WP<CMonitorWindowTransaction>(m_monitor->m_windowTransaction);
@@ -84,9 +88,12 @@ bool CMonitorWindowTransaction::onlyMoves() const {
 }
 
 bool CMonitorWindowTransaction::ready() const {
-    return m_timedOut || std::ranges::any_of(m_pending, [this](const auto& window) {
-               return window && window->m_pendingGeometry && window->m_pendingGeometry->ready && matchesPendingResize(window.lock());
-           });
+    static const auto PTIMEOUT = CConfigValue<Config::INTEGER>("misc:transaction_timeout");
+    if (m_timedOut || *PTIMEOUT == 0)
+        return true;
+
+    return std::ranges::any_of(
+        m_pending, [this](const auto& window) { return window && window->m_pendingGeometry && window->m_pendingGeometry->ready && matchesPendingResize(window.lock()); });
 }
 
 void CMonitorWindowTransaction::onPreRender() {
