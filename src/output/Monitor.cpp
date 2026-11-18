@@ -1953,7 +1953,9 @@ uint16_t CMonitor::isDSBlocked(bool full) {
     uint16_t    reasons        = 0;
     static auto PDIRECTSCANOUT = CConfigValue<Config::INTEGER>("render:direct_scanout");
     static auto PNONSHADER     = CConfigValue<Config::INTEGER>("render:non_shader_cm");
+    static auto PTEARINGDS     = CConfigValue<Config::INTEGER>("render:tearing_ds_async_only");
     const auto  PWORKSPACE     = m_activeWorkspace;
+    const bool  FORCE          = forceTearing();
 
     // Fast reject for the hot render path; full=true callers still collect
     // the remaining blockers for hyprctl/debug output below.
@@ -1972,11 +1974,15 @@ uint16_t CMonitor::isDSBlocked(bool full) {
     if (*PDIRECTSCANOUT == 2) {
         const auto FSWINDOW = Fullscreen::controller()->getFullscreenWindow(m_self.lock());
 
+        // Forced tearing is a latency mode, not a content-type heuristic: scan
+        // out every fullscreen window. XWayland/Proton games cannot set the
+        // xdg-toplevel content type, so gating on it here silently forced them
+        // through the compositor.
         if (!PWORKSPACE || !FSWINDOW || Fullscreen::controller()->getFullscreenModes(FSWINDOW).internal != Fullscreen::FSMODE_FULLSCREEN) {
             reasons |= DS_BLOCK_WINDOWED;
             if (!full)
                 return reasons;
-        } else if (FSWINDOW->getContentType() != CONTENT_TYPE_GAME) {
+        } else if (!FORCE && FSWINDOW->getContentType() != CONTENT_TYPE_GAME) {
             reasons |= DS_BLOCK_CONTENT;
             if (!full)
                 return reasons;
@@ -2028,6 +2034,16 @@ uint16_t CMonitor::isDSBlocked(bool full) {
     // we can't scanout shm buffers.
     const auto params = PSURFACE->m_current.buffer->dmabuf();
     if (!params.success || !PSURFACE->m_current.texture->isDMA() /* dmabuf */) {
+        reasons |= DS_BLOCK_DMA;
+        if (!full)
+            return reasons;
+    }
+
+    // Under forced tearing, a client buffer the output cannot flip
+    // asynchronously would silently degrade every game frame to a vsync-paced
+    // synchronous flip. Compose it into our own tearing swapchain instead so
+    // the frame is still torn and submitted at input rate.
+    if (FORCE && *PTEARINGDS && (!params.success || !m_output->supportsTearingFormat(params.format, params.modifier))) {
         reasons |= DS_BLOCK_DMA;
         if (!full)
             return reasons;

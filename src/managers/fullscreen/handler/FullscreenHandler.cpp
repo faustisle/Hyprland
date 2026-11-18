@@ -116,8 +116,12 @@ eFullscreenRequestResult IFullscreenHandler::requestFullscreen(const SFullscreen
     // send a regular tranche if we are exiting fullscreen.
     // ignore if DS is disabled.
     static auto PDIRECTSCANOUT = CConfigValue<Config::INTEGER>("render:direct_scanout");
+    static auto PFORCETEARING  = CConfigValue<Config::INTEGER>("general:force_tearing");
 
-    if (*PDIRECTSCANOUT == 1 || (*PDIRECTSCANOUT == 2 && WINDOW->getContentType() == NContentType::CONTENT_TYPE_GAME)) {
+    // Forced tearing scanouts fullscreen windows regardless of content type so
+    // XWayland/Proton games (which cannot set xdg-toplevel content type) are
+    // not forced through the compositor.
+    if (*PDIRECTSCANOUT == 1 || (*PDIRECTSCANOUT == 2 && (*PFORCETEARING || WINDOW->getContentType() == NContentType::CONTENT_TYPE_GAME))) {
         auto surf = WINDOW->getSolitaryResource();
         if (surf)
             g_pHyprRenderer->setSurfaceScanoutMode(surf, request.mode != FSMODE_NONE ? MONITOR : nullptr);

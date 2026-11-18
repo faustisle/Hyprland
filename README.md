@@ -37,9 +37,14 @@ sudo cmake --install ./build
 Latency defaults in this build:
 
 - `general:force_tearing` and `render:async_commit` default to on.
+- Forced tearing scanouts any fullscreen window, including XWayland/Proton games
+  that cannot advertise the `game` content type.
 - Forced tearing pipelines one frame ahead of the in-flight flip
   (`render:tearing_pipeline`, on by default). Set it to `0` to trade latency
   for less GPU work.
+- Client buffers that cannot be flipped asynchronously are composited into the
+  tearing swapchain instead of being scanout with a vsync-paced sync flip
+  (`render:tearing_ds_async_only`, on by default).
 - `misc:transaction_timeout` defaults to `0`, so layout changes are published
   immediately. Set it to `50` to restore the old wait-for-client behaviour.
 - `HYPRLAND_TEARING_STATS=1` prints per-output tearing/submit/flip latency

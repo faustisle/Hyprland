@@ -685,6 +685,10 @@ std::vector<SP<IValue>> Values::getConfigValues() {
                  "with general:force_tearing, render one frame ahead of the in-flight flip so the next image is submitted at flip-done instead of "
                  "after it. Trades some GPU work for lower input-to-photon latency.",
                  true),
+        MS<Bool>("render:tearing_ds_async_only",
+                 "with general:force_tearing, only direct-scanout client buffers that the output can flip asynchronously. Other fullscreen buffers are "
+                 "composited into the tearing swapchain instead of degrading to a vsync-paced synchronous flip.",
+                 true),
         MS<Int>("render:non_shader_cm", "Enable CM without shader.", 3, {.min = 0, .max = 3, .map = OptionMap{{"disable", 0}, {"always", 1}, {"ondemand", 2}, {"ignore", 3}}}),
         MS<String>("render:cm_sdr_eotf", "Default transfer function for displaying SDR apps.", "default"),
         MS<Bool>("render:commit_timing_enabled", "Enable commit timing proto. Requires restart", true),
