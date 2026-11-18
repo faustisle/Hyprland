@@ -202,12 +202,21 @@ COutputCommitCoordinator::eSubmitResult COutputCommitCoordinator::submitFrame(SF
 
     Aquamarine::IOutput::SCommitOptions options;
 
-    if (!frame.tearing && !frame.vrr && (CAPS & Aquamarine::IOutput::AQ_OUTPUT_COMMIT_CAPABILITY_TIMED))
+    static auto                         PTEARINGPACE = CConfigValue<Config::INTEGER>("render:tearing_pace");
+    const bool                          TIMED        = CAPS & Aquamarine::IOutput::AQ_OUTPUT_COMMIT_CAPABILITY_TIMED;
+    // Pace torn frames to the next vblank as well. The flip stays asynchronous,
+    // so it still tears if it misses the target, but the compositor no longer
+    // renders and submits hundreds of frames per refresh that can never reach
+    // the panel. That was burning the iGPU and causing audible/visible judder.
+    const bool PACE_TEARING = frame.tearing && *PTEARINGPACE && TIMED;
+
+    if ((!frame.tearing && !frame.vrr && TIMED) || PACE_TEARING)
         options.targetPresentation = m_monitor->m_output->nextVBlank();
     options.lateCursor = m_monitor->m_output->hasCursorPlane() && (CAPS & Aquamarine::IOutput::AQ_OUTPUT_COMMIT_CAPABILITY_LATE_CURSOR);
-    // Torn frames are not paced to vblank, so there is nothing for the commit
-    // thread to time: hand the commit to KMS from this thread and skip the hop.
-    options.immediate = frame.tearing;
+    // Frames that could not be timed are handed to KMS from this thread so they
+    // tear as soon as the GPU is done; timed frames go through the commit
+    // thread, which submits shortly before the predicted vblank.
+    options.immediate = frame.tearing && !options.targetPresentation.has_value();
 
     const auto SUBMISSION = m_monitor->m_output->commitAsync(options);
     if (!SUBMISSION.id) {

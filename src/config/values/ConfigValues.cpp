@@ -689,6 +689,10 @@ std::vector<SP<IValue>> Values::getConfigValues() {
                  "with general:force_tearing, only direct-scanout client buffers that the output can flip asynchronously. Other fullscreen buffers are "
                  "composited into the tearing swapchain instead of degrading to a vsync-paced synchronous flip.",
                  true),
+        MS<Bool>("render:tearing_pace",
+                 "pace asynchronous tearing flips to the next vblank. The flip is still async (and still tears when late), but frames that can never be "
+                 "scanned out are not rendered and submitted hundreds of times per refresh.",
+                 true),
         MS<Int>("render:non_shader_cm", "Enable CM without shader.", 3, {.min = 0, .max = 3, .map = OptionMap{{"disable", 0}, {"always", 1}, {"ondemand", 2}, {"ignore", 3}}}),
         MS<String>("render:cm_sdr_eotf", "Default transfer function for displaying SDR apps.", "default"),
         MS<Bool>("render:commit_timing_enabled", "Enable commit timing proto. Requires restart", true),
