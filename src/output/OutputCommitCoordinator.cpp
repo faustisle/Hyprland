@@ -52,6 +52,14 @@ bool COutputCommitCoordinator::asyncEnabled() const {
 
 bool COutputCommitCoordinator::pipelineEnabled() const {
     static auto PPIPELINE = CConfigValue<Config::INTEGER>("render:tearing_pipeline");
+    static auto PPACE     = CConfigValue<Config::INTEGER>("render:tearing_pace");
+
+    // A paced commit cannot be handed to KMS before its target vblank, so
+    // rendering ahead only makes the held frame staler and doubles composition.
+    // Render after the previous present instead and always submit the newest
+    // state at the next vblank.
+    if (*PPACE)
+        return false;
 
     return *PPIPELINE && m_monitor && m_monitor->forceTearing() && asyncEnabled() && !m_monitor->m_directScanoutIsActive;
 }
@@ -210,13 +218,48 @@ COutputCommitCoordinator::eSubmitResult COutputCommitCoordinator::submitFrame(SF
     // the panel. That was burning the iGPU and causing audible/visible judder.
     const bool PACE_TEARING = frame.tearing && *PTEARINGPACE && TIMED;
 
-    if ((!frame.tearing && !frame.vrr && TIMED) || PACE_TEARING)
+    if (PACE_TEARING) {
+        const auto PERIOD = std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(1.0 / std::max(1.F, m_monitor->m_refreshRate)));
+
+        auto       target = m_monitor->m_output->nextVBlank();
+        if (target) {
+            // Two frames must never be submitted for the same vblank. Async
+            // flip completion can arrive before the scanout boundary, so the
+            // next rendered frame would otherwise target the same refresh and
+            // double the output rate.
+            if (m_lastTearingTarget && *target <= *m_lastTearingTarget + PERIOD / 2)
+                *target += PERIOD;
+
+            options.targetPresentation = target;
+            m_lastTearingTarget        = target;
+            ++m_stats.paced;
+        } else {
+            // Predicting the vblank failed (driver, modeset or transient
+            // state). Keep pacing to the refresh period anyway instead of
+            // falling back to an unbounded immediate submit.
+            const auto NOW      = std::chrono::steady_clock::now();
+            auto       fallback = m_lastTearingTarget ? *m_lastTearingTarget + PERIOD : NOW + PERIOD / 2;
+
+            while (fallback < NOW + PERIOD / 4)
+                fallback += PERIOD;
+
+            options.targetPresentation = fallback;
+            m_lastTearingTarget        = fallback;
+            ++m_stats.fallback;
+        }
+    } else if (!frame.tearing && !frame.vrr && TIMED) {
         options.targetPresentation = m_monitor->m_output->nextVBlank();
+        m_lastTearingTarget.reset();
+    } else if (!frame.tearing)
+        m_lastTearingTarget.reset();
+
     options.lateCursor = m_monitor->m_output->hasCursorPlane() && (CAPS & Aquamarine::IOutput::AQ_OUTPUT_COMMIT_CAPABILITY_LATE_CURSOR);
     // Frames that could not be timed are handed to KMS from this thread so they
     // tear as soon as the GPU is done; timed frames go through the commit
     // thread, which submits shortly before the predicted vblank.
     options.immediate = frame.tearing && !options.targetPresentation.has_value();
+    if (options.immediate)
+        ++m_stats.immediate;
 
     const auto SUBMISSION = m_monitor->m_output->commitAsync(options);
     if (!SUBMISSION.id) {
@@ -382,12 +425,12 @@ void COutputCommitCoordinator::logStatsIfDue() {
     // entire point of the diagnostic, so they must not depend on a config flag.
     Log::logger->hu().log(
         Hyprutils::CLI::LOG_DEBUG,
-        std::format("[{}] tearing stats {}: {:.1f} fps | async {} sync {} deferred {} failed {} | dropped {} | render avg {}us max {}us | flip avg {}us max {}us | "
-                    "idle avg {}us max {}us | tearing {} pmode {}",
-                    Log::logFnName(), m_monitor->m_name, TOTAL / SECS, m_stats.async, m_stats.sync, m_stats.deferred, m_stats.failed, DROPPED,
-                    m_stats.submitted ? m_stats.renderUsSum / m_stats.submitted : 0, m_stats.renderUsMax, m_stats.presented ? m_stats.presentUsSum / m_stats.presented : 0,
-                    m_stats.presentUsMax, m_stats.idle ? m_stats.idleUsSum / m_stats.idle : 0, m_stats.idleUsMax, m_monitor->m_tearingState.activelyTearing,
-                    m_monitor->m_output ? sc<uint32_t>(m_monitor->m_output->state->state().presentationMode) : 0));
+        std::format("[{}] tearing stats {}: {:.1f} fps | async {} sync {} deferred {} failed {} | paced {} fallback {} immediate {} | dropped {} | render avg {}us max {}us | "
+                    "flip avg {}us max {}us | idle avg {}us max {}us | tearing {} pmode {}",
+                    Log::logFnName(), m_monitor->m_name, TOTAL / SECS, m_stats.async, m_stats.sync, m_stats.deferred, m_stats.failed, m_stats.paced, m_stats.fallback,
+                    m_stats.immediate, DROPPED, m_stats.submitted ? m_stats.renderUsSum / m_stats.submitted : 0, m_stats.renderUsMax,
+                    m_stats.presented ? m_stats.presentUsSum / m_stats.presented : 0, m_stats.presentUsMax, m_stats.idle ? m_stats.idleUsSum / m_stats.idle : 0, m_stats.idleUsMax,
+                    m_monitor->m_tearingState.activelyTearing, m_monitor->m_output ? sc<uint32_t>(m_monitor->m_output->state->state().presentationMode) : 0));
 
     m_stats                = SStats{};
     m_stats.lastAsyncDrops = DROPS;
