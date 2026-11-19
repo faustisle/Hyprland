@@ -220,9 +220,16 @@ COutputCommitCoordinator::eSubmitResult COutputCommitCoordinator::submitFrame(SF
 
     if (PACE_TEARING) {
         const auto PERIOD = std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(1.0 / std::max(1.F, m_monitor->m_refreshRate)));
+        // Land the commit a little after the scanout boundary. The compositor
+        // renders at vblank like a normal compositor, but submitting after the
+        // boundary makes the new image tear into the frame that is already
+        // being scanned instead of waiting a whole refresh for the next one.
+        const auto POST_VBLANK = PERIOD / 4;
 
         auto       target = m_monitor->m_output->nextVBlank();
         if (target) {
+            *target += POST_VBLANK;
+
             // Two frames must never be submitted for the same vblank. Async
             // flip completion can arrive before the scanout boundary, so the
             // next rendered frame would otherwise target the same refresh and
@@ -238,7 +245,7 @@ COutputCommitCoordinator::eSubmitResult COutputCommitCoordinator::submitFrame(SF
             // state). Keep pacing to the refresh period anyway instead of
             // falling back to an unbounded immediate submit.
             const auto NOW      = std::chrono::steady_clock::now();
-            auto       fallback = m_lastTearingTarget ? *m_lastTearingTarget + PERIOD : NOW + PERIOD / 2;
+            auto       fallback = m_lastTearingTarget ? *m_lastTearingTarget + PERIOD : NOW + PERIOD / 2 + POST_VBLANK;
 
             while (fallback < NOW + PERIOD / 4)
                 fallback += PERIOD;
