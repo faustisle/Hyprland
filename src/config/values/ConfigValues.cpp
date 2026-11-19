@@ -693,6 +693,10 @@ std::vector<SP<IValue>> Values::getConfigValues() {
                  "pace asynchronous tearing flips to the next vblank. The flip is still async (and still tears when late), but frames that can never be "
                  "scanned out are not rendered and submitted hundreds of times per refresh.",
                  true),
+        MS<Int>("render:tearing_offset",
+                "percent of a refresh to submit a paced tearing flip after the vblank. 0 submits just before the vblank (no visible tear); higher values "
+                "move the tear line down the screen and keep the commit away from the vblank deadline.",
+                50, {.min = 0, .max = 90}),
         MS<Int>("render:non_shader_cm", "Enable CM without shader.", 3, {.min = 0, .max = 3, .map = OptionMap{{"disable", 0}, {"always", 1}, {"ondemand", 2}, {"ignore", 3}}}),
         MS<String>("render:cm_sdr_eotf", "Default transfer function for displaying SDR apps.", "default"),
         MS<Bool>("render:commit_timing_enabled", "Enable commit timing proto. Requires restart", true),

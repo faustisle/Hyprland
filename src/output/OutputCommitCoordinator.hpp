@@ -96,6 +96,8 @@ namespace Monitor {
             // Tearing submissions that were timed to a predicted vblank, a
             // synthesized vblank, or had to be submitted immediately.
             uint64_t paced = 0, fallback = 0, immediate = 0;
+            // Timed commits that were submitted after their target.
+            uint64_t missed = 0;
             // Backend-side counter of commits that wanted an async flip and had
             // to give it up, sampled once per window.
             uint64_t                              lastAsyncDrops = 0;

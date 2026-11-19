@@ -220,13 +220,16 @@ COutputCommitCoordinator::eSubmitResult COutputCommitCoordinator::submitFrame(SF
 
     if (PACE_TEARING) {
         const auto PERIOD = std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(1.0 / std::max(1.F, m_monitor->m_refreshRate)));
-        // Land the commit a little after the scanout boundary. The compositor
-        // renders at vblank like a normal compositor, but submitting after the
-        // boundary makes the new image tear into the frame that is already
-        // being scanned instead of waiting a whole refresh for the next one.
-        const auto POST_VBLANK = PERIOD / 4;
+        // Land the commit in the middle of the scanout. A commit 1-2ms past
+        // the boundary still races the vblank: it either latches cleanly
+        // (no tear) or misses and waits a whole refresh (judder). A larger
+        // offset is unambiguously inside the active scanout, so the new frame
+        // tears into it and the next target is another full period away from
+        // any vblank deadline.
+        static auto POFFSET     = CConfigValue<Config::INTEGER>("render:tearing_offset");
+        const auto  POST_VBLANK = PERIOD * std::clamp(sc<int>(*POFFSET), 0, 90) / 100;
 
-        auto       target = m_monitor->m_output->nextVBlank();
+        auto        target = m_monitor->m_output->nextVBlank();
         if (target) {
             *target += POST_VBLANK;
 
@@ -351,9 +354,10 @@ void COutputCommitCoordinator::onCommitResult(const Aquamarine::IOutput::SCommit
         return;
     }
 
-    if (result.missedTarget)
+    if (result.missedTarget) {
+        ++m_stats.missed;
         LOG(Log::TRACE, "Async output commit {} for {} missed its target", result.id, m_monitor->m_name);
-    else
+    } else
         LOG(Log::TRACE, "Async output commit {} for {} submitted successfully", result.id, m_monitor->m_name);
 
     submitted(*m_pending, true);
@@ -432,12 +436,13 @@ void COutputCommitCoordinator::logStatsIfDue() {
     // entire point of the diagnostic, so they must not depend on a config flag.
     Log::logger->hu().log(
         Hyprutils::CLI::LOG_DEBUG,
-        std::format("[{}] tearing stats {}: {:.1f} fps | async {} sync {} deferred {} failed {} | paced {} fallback {} immediate {} | dropped {} | render avg {}us max {}us | "
-                    "flip avg {}us max {}us | idle avg {}us max {}us | tearing {} pmode {}",
-                    Log::logFnName(), m_monitor->m_name, TOTAL / SECS, m_stats.async, m_stats.sync, m_stats.deferred, m_stats.failed, m_stats.paced, m_stats.fallback,
-                    m_stats.immediate, DROPPED, m_stats.submitted ? m_stats.renderUsSum / m_stats.submitted : 0, m_stats.renderUsMax,
-                    m_stats.presented ? m_stats.presentUsSum / m_stats.presented : 0, m_stats.presentUsMax, m_stats.idle ? m_stats.idleUsSum / m_stats.idle : 0, m_stats.idleUsMax,
-                    m_monitor->m_tearingState.activelyTearing, m_monitor->m_output ? sc<uint32_t>(m_monitor->m_output->state->state().presentationMode) : 0));
+        std::format(
+            "[{}] tearing stats {}: {:.1f} fps | async {} sync {} deferred {} failed {} | paced {} fallback {} immediate {} missed {} | dropped {} | render avg {}us max {}us | "
+            "flip avg {}us max {}us | idle avg {}us max {}us | tearing {} pmode {}",
+            Log::logFnName(), m_monitor->m_name, TOTAL / SECS, m_stats.async, m_stats.sync, m_stats.deferred, m_stats.failed, m_stats.paced, m_stats.fallback, m_stats.immediate,
+            m_stats.missed, DROPPED, m_stats.submitted ? m_stats.renderUsSum / m_stats.submitted : 0, m_stats.renderUsMax,
+            m_stats.presented ? m_stats.presentUsSum / m_stats.presented : 0, m_stats.presentUsMax, m_stats.idle ? m_stats.idleUsSum / m_stats.idle : 0, m_stats.idleUsMax,
+            m_monitor->m_tearingState.activelyTearing, m_monitor->m_output ? sc<uint32_t>(m_monitor->m_output->state->state().presentationMode) : 0));
 
     m_stats                = SStats{};
     m_stats.lastAsyncDrops = DROPS;
