@@ -8,6 +8,8 @@
 #include <optional>
 #include <chrono>
 
+class CEventLoopTimer;
+
 namespace Monitor {
     class CMonitor;
 
@@ -69,6 +71,8 @@ namespace Monitor {
       private:
         bool          canSubmitAsync(const SFrame& frame) const;
         bool          pipelineEnabled() const;
+        void          armPacingGate();
+        void          resetPacingGate();
         eSubmitResult submitSynchronously(SFrame&& frame);
         eSubmitResult submitFrame(SFrame&& frame);
         eSubmitResult deferFrame(SFrame&& frame);
@@ -104,15 +108,16 @@ namespace Monitor {
             std::chrono::steady_clock::time_point windowStart;
         };
 
-        CMonitor*                                            m_monitor = nullptr;
-        std::optional<SFrame>                                m_pending;
-        std::optional<SFrame>                                m_queued;
-        std::optional<SStagedRender>                         m_stagedRender;
-        bool                                                 m_stateCommitPending = false;
-        uint64_t                                             m_lastRenderUs       = 0;
-        SStats                                               m_stats;
-        std::chrono::steady_clock::time_point                m_lastPresentTime;
-        std::optional<std::chrono::steady_clock::time_point> m_lastTearingTarget;
-        bool                                                 m_havePresentTime = false;
+        CMonitor*                             m_monitor = nullptr;
+        std::optional<SFrame>                 m_pending;
+        std::optional<SFrame>                 m_queued;
+        std::optional<SStagedRender>          m_stagedRender;
+        bool                                  m_stateCommitPending = false;
+        uint64_t                              m_lastRenderUs       = 0;
+        SStats                                m_stats;
+        std::chrono::steady_clock::time_point m_lastPresentTime;
+        SP<CEventLoopTimer>                   m_vblankGate;
+        bool                                  m_gateOpen        = true;
+        bool                                  m_havePresentTime = false;
     };
 }

@@ -45,10 +45,12 @@ Latency defaults in this build:
 - Client buffers that cannot be flipped asynchronously are composited into the
   tearing swapchain instead of being scanout with a vsync-paced sync flip
   (`render:tearing_ds_async_only`, on by default).
-- Async tearing flips are paced to the next vblank (`render:tearing_pace`, on
-  by default). They remain asynchronous and tear when late, but the compositor
-  no longer renders/submits hundreds of frames per refresh. Set it to `0` for
-  raw mid-refresh submission.
+- Async tearing is gated to one frame per vblank (`render:tearing_pace`, on by
+  default). Rendering starts at the scanout boundary and the commit is
+  submitted immediately, so the frame tears into the refresh that just
+  started. `render:tearing_offset` (percent of a refresh, default `5`) delays
+  the frame start slightly so it cannot race the boundary. Set
+  `render:tearing_pace = 0` for raw immediate submission.
 - `misc:transaction_timeout` defaults to `0`, so layout changes are published
   immediately. Set it to `50` to restore the old wait-for-client behaviour.
 - `HYPRLAND_TEARING_STATS=1` prints per-output tearing/submit/flip latency
