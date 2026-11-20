@@ -8,8 +8,6 @@
 #include <optional>
 #include <chrono>
 
-class CEventLoopTimer;
-
 namespace Monitor {
     class CMonitor;
 
@@ -70,9 +68,6 @@ namespace Monitor {
 
       private:
         bool          canSubmitAsync(const SFrame& frame) const;
-        bool          pipelineEnabled() const;
-        void          armPacingGate();
-        void          resetPacingGate();
         eSubmitResult submitSynchronously(SFrame&& frame);
         eSubmitResult submitFrame(SFrame&& frame);
         eSubmitResult deferFrame(SFrame&& frame);
@@ -97,11 +92,6 @@ namespace Monitor {
             // Time spent between the previous present and the next submit: the
             // part of the frame interval the compositor did not account for.
             uint64_t idleUsSum = 0, idleUsMax = 0, idle = 0;
-            // Tearing submissions that were timed to a predicted vblank, a
-            // synthesized vblank, or had to be submitted immediately.
-            uint64_t paced = 0, fallback = 0, immediate = 0;
-            // Timed commits that were submitted after their target.
-            uint64_t missed = 0;
             // Backend-side counter of commits that wanted an async flip and had
             // to give it up, sampled once per window.
             uint64_t                              lastAsyncDrops = 0;
@@ -116,8 +106,6 @@ namespace Monitor {
         uint64_t                              m_lastRenderUs       = 0;
         SStats                                m_stats;
         std::chrono::steady_clock::time_point m_lastPresentTime;
-        SP<CEventLoopTimer>                   m_vblankGate;
-        bool                                  m_gateOpen        = true;
         bool                                  m_havePresentTime = false;
     };
 }

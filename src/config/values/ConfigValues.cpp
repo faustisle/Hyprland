@@ -681,22 +681,10 @@ std::vector<SP<IValue>> Values::getConfigValues() {
                 {.min = 0, .max = 2, .map = OptionMap{{"disable", 0}, {"hdr", 1}, {"hdredid", 2}}}),
         MS<Bool>("render:new_render_scheduling", "enable new render scheduling, which should improve FPS on underpowered devices.", false),
         MS<Bool>("render:async_commit", "Submit eligible output commits asynchronously.", true),
-        MS<Bool>("render:tearing_pipeline",
-                 "with general:force_tearing, render one frame ahead of the in-flight flip so the next image is submitted at flip-done instead of "
-                 "after it. Trades some GPU work for lower input-to-photon latency.",
-                 true),
         MS<Bool>("render:tearing_ds_async_only",
                  "with general:force_tearing, only direct-scanout client buffers that the output can flip asynchronously. Other fullscreen buffers are "
                  "composited into the tearing swapchain instead of degrading to a vsync-paced synchronous flip.",
                  true),
-        MS<Bool>("render:tearing_pace",
-                 "pace asynchronous tearing flips to the next vblank. The flip is still async (and still tears when late), but frames that can never be "
-                 "scanned out are not rendered and submitted hundreds of times per refresh.",
-                 true),
-        MS<Int>("render:tearing_offset",
-                "percent of a refresh to delay the next paced tearing frame after the vblank. 0 starts rendering at the boundary; a small value makes "
-                "sure the commit lands inside the scanout instead of racing the boundary.",
-                5, {.min = 0, .max = 90}),
         MS<Int>("render:non_shader_cm", "Enable CM without shader.", 3, {.min = 0, .max = 3, .map = OptionMap{{"disable", 0}, {"always", 1}, {"ondemand", 2}, {"ignore", 3}}}),
         MS<String>("render:cm_sdr_eotf", "Default transfer function for displaying SDR apps.", "default"),
         MS<Bool>("render:commit_timing_enabled", "Enable commit timing proto. Requires restart", true),

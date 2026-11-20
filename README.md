@@ -39,18 +39,9 @@ Latency defaults in this build:
 - `general:force_tearing` and `render:async_commit` default to on.
 - Forced tearing scanouts any fullscreen window, including XWayland/Proton games
   that cannot advertise the `game` content type.
-- Forced tearing pipelines one frame ahead of the in-flight flip
-  (`render:tearing_pipeline`, on by default). Set it to `0` to trade latency
-  for less GPU work.
 - Client buffers that cannot be flipped asynchronously are composited into the
   tearing swapchain instead of being scanout with a vsync-paced sync flip
   (`render:tearing_ds_async_only`, on by default).
-- Async tearing is gated to one frame per vblank (`render:tearing_pace`, on by
-  default). Rendering starts at the scanout boundary and the commit is
-  submitted immediately, so the frame tears into the refresh that just
-  started. `render:tearing_offset` (percent of a refresh, default `5`) delays
-  the frame start slightly so it cannot race the boundary. Set
-  `render:tearing_pace = 0` for raw immediate submission.
 - `misc:transaction_timeout` defaults to `0`, so layout changes are published
   immediately. Set it to `50` to restore the old wait-for-client behaviour.
 - `HYPRLAND_TEARING_STATS=1` prints per-output tearing/submit/flip latency

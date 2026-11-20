@@ -3,8 +3,6 @@
 #include "Monitor.hpp"
 #include "../config/ConfigValue.hpp"
 #include "../managers/eventLoop/EventLoopManager.hpp"
-#include "../managers/eventLoop/EventLoopTimer.hpp"
-#include "../helpers/time/Time.hpp"
 #include "../managers/screenshare/ScreenshareManager.hpp"
 #include "../protocols/PresentationTime.hpp"
 #include "../render/Renderer.hpp"
@@ -35,29 +33,10 @@ static uint64_t usSince(const std::chrono::steady_clock::time_point& from, const
 COutputCommitCoordinator::COutputCommitCoordinator(CMonitor* monitor) : m_monitor(monitor) {
     if (m_monitor && m_monitor->m_output)
         m_monitor->m_output->setPipelinedFrames(false);
-
-    // Opens the next tearing frame at the scanout boundary. Rendering then
-    // happens at vblank and the commit is submitted immediately after, which
-    // is the mango model: one frame per refresh, but it tears into the scanout
-    // that just started instead of waiting for the next one.
-    m_vblankGate = makeShared<CEventLoopTimer>(
-        std::nullopt,
-        [this](SP<CEventLoopTimer>, void*) {
-            m_gateOpen = true;
-            if (m_monitor && m_monitor->m_self)
-                m_monitor->scheduleFrame(Aquamarine::IOutput::AQ_SCHEDULE_NEEDS_FRAME);
-        },
-        nullptr);
-    g_pEventLoopManager->addTimer(m_vblankGate);
 }
 
 COutputCommitCoordinator::~COutputCommitCoordinator() {
     cancelPending();
-    if (m_vblankGate) {
-        m_vblankGate->cancel();
-        g_pEventLoopManager->removeTimer(m_vblankGate);
-        m_vblankGate.reset();
-    }
 }
 
 bool COutputCommitCoordinator::asyncEnabled() const {
@@ -71,75 +50,9 @@ bool COutputCommitCoordinator::asyncEnabled() const {
         (m_monitor->m_output->commitCapabilities() & Aquamarine::IOutput::AQ_OUTPUT_COMMIT_CAPABILITY_QUEUED);
 }
 
-bool COutputCommitCoordinator::pipelineEnabled() const {
-    static auto PPIPELINE = CConfigValue<Config::INTEGER>("render:tearing_pipeline");
-    static auto PPACE     = CConfigValue<Config::INTEGER>("render:tearing_pace");
-
-    // A paced commit cannot be handed to KMS before its target vblank, so
-    // rendering ahead only makes the held frame staler and doubles composition.
-    // Render after the previous present instead and always submit the newest
-    // state at the next vblank.
-    if (*PPACE)
-        return false;
-
-    return *PPIPELINE && m_monitor && m_monitor->forceTearing() && asyncEnabled() && !m_monitor->m_directScanoutIsActive;
-}
-
-void COutputCommitCoordinator::armPacingGate() {
-    static auto PPACE   = CConfigValue<Config::INTEGER>("render:tearing_pace");
-    static auto POFFSET = CConfigValue<Config::INTEGER>("render:tearing_offset");
-
-    if (!*PPACE || !m_monitor || !m_monitor->m_output || !m_vblankGate)
-        return;
-
-    const auto PERIOD = std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(1.0 / std::max(1.F, m_monitor->m_refreshRate)));
-    const auto NOW    = Time::steadyNow();
-
-    auto       boundary = m_monitor->m_output->nextVBlank();
-    if (!boundary || *boundary <= NOW)
-        boundary = NOW + PERIOD;
-
-    const auto OFFSET = PERIOD * std::clamp(sc<int>(*POFFSET), 0, 90) / 100;
-    auto       openAt = *boundary + OFFSET;
-    if (openAt <= NOW)
-        openAt = NOW + PERIOD;
-
-    m_gateOpen = false;
-    m_vblankGate->updateTimeout(openAt - NOW);
-    ++m_stats.paced;
-}
-
-void COutputCommitCoordinator::resetPacingGate() {
-    m_gateOpen = true;
-    if (m_vblankGate)
-        m_vblankGate->updateTimeout(std::nullopt);
-}
-
 bool COutputCommitCoordinator::canBeginFrame() const {
     if (!m_monitor || !m_monitor->m_output)
         return !m_pending.has_value();
-
-    // Paced forced tearing: only start a frame when the vblank gate is open.
-    // The gate is armed after every submit and opened by a timer at the next
-    // scanout boundary, giving one frame per refresh without commit-thread
-    // waiting.
-    static auto PPACE = CConfigValue<Config::INTEGER>("render:tearing_pace");
-    if (m_monitor->forceTearing() && *PPACE && !m_monitor->m_directScanoutIsActive) {
-        if (!m_gateOpen)
-            return false;
-        if (m_monitor->m_output->pendingPageFlip())
-            return false;
-        return !m_pending.has_value();
-    }
-
-    // Forced tearing: keep exactly one frame ahead of the flip that KMS is
-    // currently scanning out. Rendering only after the flip completes adds a
-    // full refresh of latency to every input event; with a frame queued the
-    // backend can be handed the next image the instant the flip is done.
-    // Direct scanout is excluded: a client buffer cannot be handed over while
-    // KMS is busy, so pipelining would force a composed frame and drop DS.
-    if (pipelineEnabled() && (!m_pending || m_pending->kind != FRAME_DIRECT_SCANOUT))
-        return !m_queued.has_value();
 
     // Render only when KMS has room for another commit. Rendering ahead of the
     // in-flight flip does not lower latency (the frame cannot be handed to the
@@ -237,12 +150,6 @@ COutputCommitCoordinator::eSubmitResult COutputCommitCoordinator::submitFrame(SF
         return SUBMIT_FAILED;
     }
 
-    // Forced tearing pipelines one frame ahead (see canBeginFrame): let the
-    // backend deliver frame events while a flip is still armed so the next
-    // frame can be rendered and then submitted at flip-done. Direct scanout
-    // stays single-buffered because the client buffer cannot be handed over.
-    m_monitor->m_output->setPipelinedFrames(pipelineEnabled() && frame.kind != FRAME_DIRECT_SCANOUT);
-
     const auto CAPS = m_monitor->m_output->commitCapabilities();
 
     LOG(Log::TRACE, "COutputCommitCoordinator: submit() with caps={}", m_monitor->m_name, sc<uint32_t>(CAPS));
@@ -274,30 +181,12 @@ COutputCommitCoordinator::eSubmitResult COutputCommitCoordinator::submitFrame(SF
 
     Aquamarine::IOutput::SCommitOptions options;
 
-    static auto                         PTEARINGPACE  = CConfigValue<Config::INTEGER>("render:tearing_pace");
-    const bool                          TIMED         = CAPS & Aquamarine::IOutput::AQ_OUTPUT_COMMIT_CAPABILITY_TIMED;
-    const bool                          PACED_TEARING = frame.tearing && *PTEARINGPACE && frame.kind != FRAME_DIRECT_SCANOUT;
-
-    if (PACED_TEARING) {
-        // The vblank gate opened this frame. Render started at the scanout
-        // boundary, so submit immediately: the commit lands while the panel is
-        // scanning and tears into the current refresh instead of waiting for
-        // the next one. The next gate is armed for the following vblank.
-        options.immediate = true;
-        armPacingGate();
-    } else {
-        resetPacingGate();
-
-        if (!frame.tearing && !frame.vrr && TIMED)
-            options.targetPresentation = m_monitor->m_output->nextVBlank();
-
-        if (frame.tearing)
-            options.immediate = true;
-    }
-
+    if (!frame.tearing && !frame.vrr && (CAPS & Aquamarine::IOutput::AQ_OUTPUT_COMMIT_CAPABILITY_TIMED))
+        options.targetPresentation = m_monitor->m_output->nextVBlank();
     options.lateCursor = m_monitor->m_output->hasCursorPlane() && (CAPS & Aquamarine::IOutput::AQ_OUTPUT_COMMIT_CAPABILITY_LATE_CURSOR);
-    if (options.immediate)
-        ++m_stats.immediate;
+    // Torn frames are not paced to vblank, so there is nothing for the commit
+    // thread to time: hand the commit to KMS from this thread and skip the hop.
+    options.immediate = frame.tearing;
 
     const auto SUBMISSION = m_monitor->m_output->commitAsync(options);
     if (!SUBMISSION.id) {
@@ -382,10 +271,9 @@ void COutputCommitCoordinator::onCommitResult(const Aquamarine::IOutput::SCommit
         return;
     }
 
-    if (result.missedTarget) {
-        ++m_stats.missed;
+    if (result.missedTarget)
         LOG(Log::TRACE, "Async output commit {} for {} missed its target", result.id, m_monitor->m_name);
-    } else
+    else
         LOG(Log::TRACE, "Async output commit {} for {} submitted successfully", result.id, m_monitor->m_name);
 
     submitted(*m_pending, true);
@@ -464,13 +352,12 @@ void COutputCommitCoordinator::logStatsIfDue() {
     // entire point of the diagnostic, so they must not depend on a config flag.
     Log::logger->hu().log(
         Hyprutils::CLI::LOG_DEBUG,
-        std::format(
-            "[{}] tearing stats {}: {:.1f} fps | async {} sync {} deferred {} failed {} | paced {} fallback {} immediate {} missed {} | dropped {} | render avg {}us max {}us | "
-            "flip avg {}us max {}us | idle avg {}us max {}us | tearing {} pmode {}",
-            Log::logFnName(), m_monitor->m_name, TOTAL / SECS, m_stats.async, m_stats.sync, m_stats.deferred, m_stats.failed, m_stats.paced, m_stats.fallback, m_stats.immediate,
-            m_stats.missed, DROPPED, m_stats.submitted ? m_stats.renderUsSum / m_stats.submitted : 0, m_stats.renderUsMax,
-            m_stats.presented ? m_stats.presentUsSum / m_stats.presented : 0, m_stats.presentUsMax, m_stats.idle ? m_stats.idleUsSum / m_stats.idle : 0, m_stats.idleUsMax,
-            m_monitor->m_tearingState.activelyTearing, m_monitor->m_output ? sc<uint32_t>(m_monitor->m_output->state->state().presentationMode) : 0));
+        std::format("[{}] tearing stats {}: {:.1f} fps | async {} sync {} deferred {} failed {} | dropped {} | render avg {}us max {}us | flip avg {}us max {}us | "
+                    "idle avg {}us max {}us | tearing {} pmode {}",
+                    Log::logFnName(), m_monitor->m_name, TOTAL / SECS, m_stats.async, m_stats.sync, m_stats.deferred, m_stats.failed, DROPPED,
+                    m_stats.submitted ? m_stats.renderUsSum / m_stats.submitted : 0, m_stats.renderUsMax, m_stats.presented ? m_stats.presentUsSum / m_stats.presented : 0,
+                    m_stats.presentUsMax, m_stats.idle ? m_stats.idleUsSum / m_stats.idle : 0, m_stats.idleUsMax, m_monitor->m_tearingState.activelyTearing,
+                    m_monitor->m_output ? sc<uint32_t>(m_monitor->m_output->state->state().presentationMode) : 0));
 
     m_stats                = SStats{};
     m_stats.lastAsyncDrops = DROPS;
