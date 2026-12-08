@@ -1,5 +1,6 @@
 #include "ConfigActions.hpp"
 #include "../parserUtils/ParserUtils.hpp"
+#include "../rounding/Rounding.hpp"
 #include "../../ConfigManager.hpp"
 #include "../../../desktop/state/FocusState.hpp"
 #include "../../../desktop/state/GlobalWindowController.hpp"
@@ -59,7 +60,7 @@ static PHLWINDOW xtract(std::optional<PHLWINDOW> window) {
 }
 
 static void updateRelativeCursorCoords() {
-    static auto PNOWARPS = CConfigValue<Config::INTEGER>("cursor:no_warps");
+    static auto PNOWARPS = CConfigValue<Config::BOOL>("cursor:no_warps");
 
     if (*PNOWARPS)
         return;
@@ -70,7 +71,7 @@ static void updateRelativeCursorCoords() {
 
 static void switchToWindow(PHLWINDOW PWINDOWTOCHANGETO, bool forceFSCycle = false) {
     static auto PFOLLOWMOUSE = CConfigValue<Config::INTEGER>("input:follow_mouse");
-    static auto PNOWARPS     = CConfigValue<Config::INTEGER>("cursor:no_warps");
+    static auto PNOWARPS     = CConfigValue<Config::BOOL>("cursor:no_warps");
 
     const auto  PLASTWINDOW = Desktop::focusState()->window();
 
@@ -111,7 +112,7 @@ static bool tryMoveFocusToMonitor(PHLMONITOR monitor) {
         return false;
 
     static auto PFOLLOWMOUSE = CConfigValue<Config::INTEGER>("input:follow_mouse");
-    static auto PNOWARPS     = CConfigValue<Config::INTEGER>("cursor:no_warps");
+    static auto PNOWARPS     = CConfigValue<Config::BOOL>("cursor:no_warps");
 
     auto        constraintGuard = g_pInputManager->pointerConstraints().suspend();
 
@@ -321,7 +322,7 @@ ActionResult Actions::pinWindow(eTogglableAction action, std::optional<PHLWINDOW
         window->m_state &= ~Desktop::View::WINDOW_STATE_PINNED;
     window->stateTracker().scheduleUpdate();
     window->updateFullscreenInputState();
-    *window->presentation().alpha(Desktop::View::WINDOW_ALPHA_FULLSCREEN) = window->isBlockedByFullscreen() ? 0.F : 1.F;
+    window->presentation().setFullscreenAlpha(window->isBlockedByFullscreen() ? 0.F : 1.F);
 
     LAYOUTTARGET->assignToSpace(TARGETWORKSPACE->space());
     window->m_ruleApplicator->propertiesChanged(Desktop::Rule::RULE_PROP_PINNED);
@@ -447,11 +448,11 @@ ActionResult Actions::moveToWorkspace(const std::string& ws, bool silent, std::o
 }
 
 ActionResult Actions::moveFocus(Math::eDirection dir) {
-    static auto PFULLCYCLE      = CConfigValue<Config::INTEGER>("binds:movefocus_cycles_fullscreen");
+    static auto PFULLCYCLE      = CConfigValue<Config::BOOL>("binds:movefocus_cycles_fullscreen");
     static auto PNEWTAKESOVERFS = CConfigValue<Config::INTEGER>("misc:on_focus_under_fullscreen");
 
-    static auto PGROUPCYCLE      = CConfigValue<Config::INTEGER>("binds:movefocus_cycles_groupfirst");
-    static auto PMONITORFALLBACK = CConfigValue<Config::INTEGER>("binds:window_direction_monitor_fallback");
+    static auto PGROUPCYCLE      = CConfigValue<Config::BOOL>("binds:movefocus_cycles_groupfirst");
+    static auto PMONITORFALLBACK = CConfigValue<Config::BOOL>("binds:window_direction_monitor_fallback");
 
     const auto  PLASTWINDOW = Desktop::focusState()->window();
     if (!PLASTWINDOW || !PLASTWINDOW->mapped() || !PLASTWINDOW->acceptsInput()) {
@@ -485,7 +486,7 @@ ActionResult Actions::moveFocus(Math::eDirection dir) {
     if (*PMONITORFALLBACK && tryMoveFocusToMonitor(State::monitorState()->query().relativeTo(Desktop::focusState()->monitor()).inDirection(dir).run()))
         return {};
 
-    static auto PNOFALLBACK = CConfigValue<Config::INTEGER>("general:no_focus_fallback");
+    static auto PNOFALLBACK = CConfigValue<Config::BOOL>("general:no_focus_fallback");
     if (*PNOFALLBACK)
         return actionError(std::format("Nothing to focus to in direction {}", Math::toString(dir)), eActionErrorLevel::INFO, eActionErrorCode::NOT_FOUND);
 
@@ -943,9 +944,17 @@ ActionResult Actions::setProp(const std::string& PROP, const std::string& VAL, s
             parsePropTrivial(PWINDOW->m_ruleApplicator->idleInhibitMode(), VAL);
         else if (PROP == "border_size")
             parsePropTrivial(PWINDOW->m_ruleApplicator->borderSize(), VAL);
-        else if (PROP == "rounding")
-            parsePropTrivial(PWINDOW->m_ruleApplicator->rounding(), VAL);
-        else if (PROP == "rounding_power")
+        else if (PROP == "rounding") {
+            auto& rounding = PWINDOW->m_ruleApplicator->rounding();
+            if (VAL == "unset")
+                rounding.unset(Desktop::Types::PRIORITY_SET_PROP);
+            else {
+                const auto value = Rounding::parseProp(VAL, PWINDOW->m_ruleApplicator->roundingValue());
+                if (!value)
+                    return actionError(value.error(), eActionErrorLevel::ERROR, eActionErrorCode::INVALID_ARGUMENT);
+                rounding.set(*value, Desktop::Types::PRIORITY_SET_PROP);
+            }
+        } else if (PROP == "rounding_power")
             parsePropTrivial(PWINDOW->m_ruleApplicator->roundingPower(), VAL);
         else if (PROP == "scroll_mouse")
             parsePropTrivial(PWINDOW->m_ruleApplicator->scrollMouse(), VAL);
@@ -1028,7 +1037,7 @@ ActionResult Actions::changeWorkspace(PHLWORKSPACE ws, bool noFocus) {
     if (!ws)
         return actionError("Invalid workspace", eActionErrorLevel::WARNING, eActionErrorCode::NO_TARGET);
 
-    static auto PHIDESPECIALONWORKSPACECHANGE = CConfigValue<Config::INTEGER>("binds:hide_special_on_workspace_change");
+    static auto PHIDESPECIALONWORKSPACECHANGE = CConfigValue<Config::BOOL>("binds:hide_special_on_workspace_change");
     static auto PWORKSPACECENTERON            = CConfigValue<Config::INTEGER>("binds:workspace_center_on");
 
     const auto  PMONITOR = Desktop::focusState()->monitor();
@@ -1054,7 +1063,8 @@ ActionResult Actions::changeWorkspace(PHLWORKSPACE ws, bool noFocus) {
 
     if (*PHIDESPECIALONWORKSPACECHANGE)
         PMONITORWORKSPACEOWNER->setSpecialWorkspace(nullptr);
-    PMONITORWORKSPACEOWNER->changeWorkspace(ws, false, true, noFocus);
+    PMONITORWORKSPACEOWNER->changeWorkspace(
+        ws, noFocus ? sc<Monitor::eWorkspaceChangeProps>(Monitor::WORKSPACE_CHANGE_NO_MOUSE_MOVE | Monitor::WORKSPACE_CHANGE_NO_FOCUS) : Monitor::WORKSPACE_CHANGE_NO_MOUSE_MOVE);
 
     if (noFocus) {
         // Everything else is only relevant when we want to change the focus.
@@ -1380,7 +1390,7 @@ static void moveWindowIntoGroupHelper(PHLWINDOW pWindow, PHLWINDOW pWindowInDire
 }
 
 static void moveWindowOutOfGroupHelper(PHLWINDOW pWindow, Math::eDirection direction = Math::DIRECTION_DEFAULT) {
-    static auto BFOCUSREMOVEDWINDOW = CConfigValue<Config::INTEGER>("group:focus_removed_window");
+    static auto BFOCUSREMOVEDWINDOW = CConfigValue<Config::BOOL>("group:focus_removed_window");
 
     if (!pWindow->grouping().group())
         return;
@@ -1401,7 +1411,7 @@ static void moveWindowOutOfGroupHelper(PHLWINDOW pWindow, Math::eDirection direc
 }
 
 ActionResult Actions::moveIntoGroup(Math::eDirection direction, std::optional<PHLWINDOW> w) {
-    static auto PIGNOREGROUPLOCK = CConfigValue<Config::INTEGER>("binds:ignore_group_lock");
+    static auto PIGNOREGROUPLOCK = CConfigValue<Config::BOOL>("binds:ignore_group_lock");
 
     if (!*PIGNOREGROUPLOCK && Desktop::windowState()->groupsLocked())
         return {};
@@ -1424,7 +1434,7 @@ ActionResult Actions::moveIntoGroup(Math::eDirection direction, std::optional<PH
 }
 
 ActionResult Actions::moveOutOfGroup(Math::eDirection direction, std::optional<PHLWINDOW> w) {
-    static auto PIGNOREGROUPLOCK = CConfigValue<Config::INTEGER>("binds:ignore_group_lock");
+    static auto PIGNOREGROUPLOCK = CConfigValue<Config::BOOL>("binds:ignore_group_lock");
 
     if (!*PIGNOREGROUPLOCK && Desktop::windowState()->groupsLocked())
         return actionError("Groups locked", eActionErrorLevel::INFO, eActionErrorCode::INVALID_STATE);
@@ -1458,7 +1468,7 @@ ActionResult Actions::moveGroupWindow(bool forward) {
 }
 
 ActionResult Actions::moveWindowOrGroup(Math::eDirection direction, std::optional<PHLWINDOW> w) {
-    static auto PIGNOREGROUPLOCK = CConfigValue<Config::INTEGER>("binds:ignore_group_lock");
+    static auto PIGNOREGROUPLOCK = CConfigValue<Config::BOOL>("binds:ignore_group_lock");
 
     auto        window = xtract(w);
     if (!window)
@@ -1681,7 +1691,7 @@ ActionResult Actions::sendKeyState(Input::ModifierMask modMask, uint32_t key, ui
     return result;
 }
 
-ActionResult Actions::global(const std::string& action) {
+ActionResult Actions::global(const std::string& action, const std::optional<bool> event) {
     const auto COLONPOS = action.find_first_of(':');
     if (COLONPOS == std::string::npos)
         return {};
@@ -1695,7 +1705,11 @@ ActionResult Actions::global(const std::string& action) {
     if (!PROTO::globalShortcuts->isTaken(APPID, NAME))
         return {};
 
-    PROTO::globalShortcuts->sendGlobalShortcutEvent(APPID, NAME, Config::Actions::state()->m_passPressed);
+    bool pressed = Config::Actions::state()->m_passPressed;
+    if (event.has_value())
+        pressed = event.value();
+
+    PROTO::globalShortcuts->sendGlobalShortcutEvent(APPID, NAME, pressed);
 
     return {};
 }

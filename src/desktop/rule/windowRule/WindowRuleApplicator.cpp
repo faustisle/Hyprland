@@ -36,6 +36,15 @@ CWindowRuleApplicator::CWindowRuleApplicator(PHLWINDOW w) : m_window(w) {
     ;
 }
 
+Config::CCornersData CWindowRuleApplicator::roundingValue() const {
+    static auto PROUNDING = CConfigValue<Config::IComplexConfigValue>("decoration:rounding");
+    return m_rounding.first.valueOr(*sc<Config::CCornersData*>(PROUNDING.ptr()));
+}
+
+void CWindowRuleApplicator::removeCustomProp(CWindowRuleEffectContainer::storageType effect) {
+    std::erase_if(m_otherProps.props, [effect](const auto& el) { return effect == el.first; });
+}
+
 std::unordered_set<CWindowRuleEffectContainer::storageType> CWindowRuleApplicator::resetProps(std::underlying_type_t<eRuleProperty> props, Types::eOverridePriority prio) {
     std::unordered_set<CWindowRuleEffectContainer::storageType> effectsNuked;
 
@@ -68,6 +77,7 @@ std::unordered_set<CWindowRuleEffectContainer::storageType> CWindowRuleApplicato
                                std::pair{std::ref(m_noScreenShare), [this] { return noScreenShareEffect(); }},
                                std::pair{std::ref(m_noVRR), [this] { return noVRREffect(); }},
                                std::pair{std::ref(m_noAutoHDR), [this] { return noAutoHDREffect(); }},
+                               std::pair{std::ref(m_tonemap), [this] { return tonemapEffect(); }},
                                std::pair{std::ref(m_persistentSize), [this] { return persistentSizeEffect(); }},
                                std::pair{std::ref(m_stayFocused), [this] { return stayFocusedEffect(); }},
                                std::pair{std::ref(m_idleInhibitMode), [this] { return idleInhibitModeEffect(); }},
@@ -79,6 +89,7 @@ std::unordered_set<CWindowRuleEffectContainer::storageType> CWindowRuleApplicato
                                std::pair{std::ref(m_scrollMouse), [this] { return scrollMouseEffect(); }},
                                std::pair{std::ref(m_scrollTouchpad), [this] { return scrollTouchpadEffect(); }},
                                std::pair{std::ref(m_animationStyle), [this] { return animationStyleEffect(); }},
+                               std::pair{std::ref(m_decorations), [this] { return decorationsEffect(); }},
                                std::pair{std::ref(m_maxSize), [this] { return maxSizeEffect(); }},
                                std::pair{std::ref(m_minSize), [this] { return minSizeEffect(); }},
                                std::pair{std::ref(m_activeBorderColor), [this] { return activeBorderColorEffect(); }},
@@ -115,18 +126,20 @@ CWindowRuleApplicator::SRuleResult CWindowRuleApplicator::applyDynamicRule(const
                     break;
                 }
 
-                // custom type, add to our vec
+                // dynamic type, add to our vec
+                const auto& TYPED = std::get<STypedRuleValue>(value);
+
                 if (!m_otherProps.props.contains(key)) {
                     m_otherProps.props.emplace(key,
                                                makeUnique<SCustomPropContainer>(SCustomPropContainer{
                                                    .idx      = key,
                                                    .propMask = rule->getPropertiesMask(),
-                                                   .effect   = effect,
+                                                   .value    = TYPED,
                                                }));
                 } else {
                     auto& e = m_otherProps.props[key];
                     e->propMask |= rule->getPropertiesMask();
-                    e->effect = effect;
+                    e->value = TYPED;
                 }
 
                 break;
@@ -137,7 +150,7 @@ CWindowRuleApplicator::SRuleResult CWindowRuleApplicator::applyDynamicRule(const
                 break;
             }
             case WINDOW_RULE_EFFECT_ROUNDING: {
-                m_rounding.first.set(std::get<int64_t>(value), Types::PRIORITY_WINDOW_RULE);
+                m_rounding.first.set(std::get<Config::CCornersData>(value), Types::PRIORITY_WINDOW_RULE);
                 m_rounding.second |= rule->getPropertiesMask();
                 break;
             }
@@ -154,6 +167,11 @@ CWindowRuleApplicator::SRuleResult CWindowRuleApplicator::applyDynamicRule(const
             case WINDOW_RULE_EFFECT_ANIMATION: {
                 m_animationStyle.first.set(std::get<std::string>(value), Types::PRIORITY_WINDOW_RULE);
                 m_animationStyle.second |= rule->getPropertiesMask();
+                break;
+            }
+            case WINDOW_RULE_EFFECT_DECORATIONS: {
+                m_decorations.first.set(std::get<std::string>(value), Types::PRIORITY_WINDOW_RULE);
+                m_decorations.second |= rule->getPropertiesMask();
                 break;
             }
             case WINDOW_RULE_EFFECT_BORDER_COLOR: {
@@ -208,7 +226,7 @@ CWindowRuleApplicator::SRuleResult CWindowRuleApplicator::applyDynamicRule(const
             }
             case WINDOW_RULE_EFFECT_MAX_SIZE: {
                 try {
-                    static auto PCLAMP_TILED = CConfigValue<Config::INTEGER>("misc:size_limits_tiled");
+                    static auto PCLAMP_TILED = CConfigValue<Config::BOOL>("misc:size_limits_tiled");
 
                     if (!m_window)
                         break;
@@ -237,7 +255,7 @@ CWindowRuleApplicator::SRuleResult CWindowRuleApplicator::applyDynamicRule(const
             }
             case WINDOW_RULE_EFFECT_MIN_SIZE: {
                 try {
-                    static auto PCLAMP_TILED = CConfigValue<Config::INTEGER>("misc:size_limits_tiled");
+                    static auto PCLAMP_TILED = CConfigValue<Config::BOOL>("misc:size_limits_tiled");
 
                     if (!m_window)
                         break;
@@ -399,7 +417,7 @@ CWindowRuleApplicator::SRuleResult CWindowRuleApplicator::applyDynamicRule(const
             }
             case WINDOW_RULE_EFFECT_TONEMAP: {
                 m_tonemap.first.set(std::get<int64_t>(value), Types::PRIORITY_WINDOW_RULE);
-                m_noAutoHDR.second |= rule->getPropertiesMask();
+                m_tonemap.second |= rule->getPropertiesMask();
                 break;
             }
             case WINDOW_RULE_EFFECT_STAY_FOCUSED: {

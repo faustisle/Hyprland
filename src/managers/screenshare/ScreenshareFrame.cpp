@@ -250,7 +250,7 @@ void CScreenshareFrame::renderMonitor(Render::CRenderContext& ctx) {
                 [&](SP<CWLSurfaceResource> surf, const Vector2D& localOff, void*) {
                     const auto size = surf->m_current.size;
                     const auto surfBox =
-                        CBox{popupBaseOffset + popRel + localOff, size}.translate(PMONITOR->m_position).scale(PMONITOR->m_scale).translate(-m_session->m_captureBox.pos());
+                        CBox{popupBaseOffset + popRel + localOff, size}.translate(-PMONITOR->m_position).scale(PMONITOR->m_scale).translate(-m_session->m_captureBox.pos());
 
                     if LIKELY (surfBox.w > 0 && surfBox.h > 0)
                         g_pHyprRenderer->draw(ctx, CRectPassElement::SRectData{.box = surfBox, .color = Colors::BLACK}, surfBox);
@@ -308,7 +308,7 @@ void CScreenshareFrame::renderMonitor(Render::CRenderContext& ctx) {
 
         // seems like rounding doesn't play well with how we manipulate the box position to render regions causing the window to leak through
         const auto dontRound     = m_session->m_captureBox.pos() != Vector2D() || Fullscreen::controller()->isFullscreen(w, Fullscreen::FSMODE_FULLSCREEN);
-        const auto rounding      = dontRound ? 0 : w->presentation().rounding() * PMONITOR->m_scale;
+        const auto rounding      = dontRound ? Math::SCornerRadii{} : w->presentation().surfaceRounding() * PMONITOR->m_scale;
         const auto roundingPower = dontRound ? 2.0f : w->presentation().roundingPower();
 
         g_pHyprRenderer->draw(ctx,

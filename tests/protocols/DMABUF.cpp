@@ -295,7 +295,7 @@ class CDMABUFTestRenderer : public Render::IHyprRenderer {
     bool                                  m_validTexture  = true;
     std::vector<Aquamarine::SDMABUFAttrs> m_imports;
 
-    SP<Render::ITexture>                  createTexture(const Aquamarine::SDMABUFAttrs& attrs, bool) override {
+    SP<Render::ITexture>                  createTexture(const Aquamarine::SDMABUFAttrs& attrs, bool, const NColorManagement::SColorRepresentation&) override {
         m_imports.push_back(attrs);
         for (int i = 0; i < attrs.planes; ++i)
             EXPECT_NE(fcntl(attrs.fds[i], F_GETFD), -1);
@@ -313,6 +313,9 @@ class CDMABUFTestRenderer : public Render::IHyprRenderer {
     }
     Render::SRenderResult endRender(const std::function<void()>&) override {
         return {};
+    }
+    void submitImplicitSync() override {
+        ;
     }
     UP<Render::ISyncFDManager> createSyncFDManager() override {
         return nullptr;
@@ -356,17 +359,19 @@ class CDMABUFTestRenderer : public Render::IHyprRenderer {
     void blend(bool) override {
         ;
     }
-    void drawShadow(Render::CRenderContext&, const CBox&, int, float, int, const Config::CGradientValueData&, float, const Render::SWindowRenderPresentation&) override {
-        ;
-    }
-    void drawShadow(Render::CRenderContext&, const CBox&, int, float, int, const Config::CGradientValueData&, const Config::CGradientValueData&, float, float,
+    void drawShadow(Render::CRenderContext&, const CBox&, Math::SCornerRadii, float, int, const Config::CGradientValueData&, float,
                     const Render::SWindowRenderPresentation&) override {
         ;
     }
-    void drawGlow(Render::CRenderContext&, const CBox&, int, float, int, const Config::CGradientValueData&, float) override {
+    void drawShadow(Render::CRenderContext&, const CBox&, Math::SCornerRadii, float, int, const Config::CGradientValueData&, const Config::CGradientValueData&, float, float,
+                    const Render::SWindowRenderPresentation&) override {
         ;
     }
-    void drawGlow(Render::CRenderContext&, const CBox&, int, float, int, const Config::CGradientValueData&, const Config::CGradientValueData&, float, float) override {
+    void drawGlow(Render::CRenderContext&, const CBox&, Math::SCornerRadii, float, int, const Config::CGradientValueData&, float) override {
+        ;
+    }
+    void drawGlow(Render::CRenderContext&, const CBox&, Math::SCornerRadii, float, int, const Config::CGradientValueData&, const Config::CGradientValueData&, float,
+                  float) override {
         ;
     }
     void setViewport(int, int, int, int) override {

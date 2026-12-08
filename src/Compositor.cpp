@@ -66,6 +66,8 @@
 #include "i18n/Engine.hpp"
 #include "layout/LayoutManager.hpp"
 #include "event/EventBus.hpp"
+#include "hyprtoolkit/Host.hpp"
+#include "render/decorations/ToolkitDecorationController.hpp"
 
 #include <hyprutils/string/String.hpp>
 #include <hyprutils/string/VarList2.hpp>
@@ -104,11 +106,17 @@ static int handleCritSignal(int signo, void* data) {
     return 0;
 }
 
+// libwayland chains its SIGBUS handler (for client shm buffers) to whatever was installed before its first shm access,
+// so ours must be installed before the display runs, and must not be reset while it runs.
+static constexpr std::array UNRECOVERABLE_SIGNALS = {SIGSEGV, SIGABRT, SIGBUS, SIGILL, SIGFPE};
+
+//
 static void handleUnrecoverableSignal(int sig) {
 
     // remove our handlers
-    signal(SIGABRT, SIG_DFL);
-    signal(SIGSEGV, SIG_DFL);
+    for (const auto& s : UNRECOVERABLE_SIGNALS) {
+        signal(s, SIG_DFL);
+    }
 
     // Kill the program if the crash-reporter is caught in a deadlock.
     signal(SIGALRM, [](int _) {
@@ -118,9 +126,11 @@ static void handleUnrecoverableSignal(int sig) {
     });
     alarm(15);
 
-    CrashReporter::createAndSaveCrash(sig);
+    CrashReporter::createAndSaveCrash(sig, __builtin_return_address(0));
 
-    abort();
+    // Re-raise with the default handler. The signal is blocked until we return, so it's delivered at the original crash site,
+    // which gives core dumps the original signal and a clean stack.
+    raise(sig);
 }
 
 static void handleUserSignal(int sig) {
@@ -177,6 +187,14 @@ void CCompositor::restoreNofile() {
 
 bool CCompositor::supportsDrmSyncobjTimeline() const {
     return m_drm.syncobjSupport || m_drmRenderNode.syncObjSupport;
+}
+
+bool CCompositor::shouldManageSdEnv() const {
+    return
+        /* Session-less Hyprland usually means a nest, don't update the env in that case */
+        m_aqBackend->hasSession() &&
+        /* Activation environment management is not disabled */
+        !Env::envEnabled("HYPRLAND_NO_SD_VARS");
 }
 
 void CCompositor::setMallocThreshold() {
@@ -295,8 +313,9 @@ void CCompositor::initServer(std::string socketName, int socketFd) {
     m_critSigSource = wl_event_loop_add_signal(m_wlEventLoop, SIGTERM, handleCritSignal, nullptr);
 
     if (!Env::envEnabled("HYPRLAND_NO_CRASHREPORTER")) {
-        signal(SIGSEGV, handleUnrecoverableSignal);
-        signal(SIGABRT, handleUnrecoverableSignal);
+        for (const auto& s : UNRECOVERABLE_SIGNALS) {
+            signal(s, handleUnrecoverableSignal);
+        }
     }
     signal(SIGUSR1, handleUserSignal);
 
@@ -517,6 +536,7 @@ void CCompositor::initAllSignals() {
 
                 for (auto const& m : State::monitorState()->monitors()) {
                     m->m_activeMonitorRule = {}; // rules were lost
+                    g_pHyprRenderer->damageMonitor(m);
                 }
 
                 Config::monitorRuleMgr()->scheduleReload();
@@ -546,7 +566,7 @@ void CCompositor::cleanEnvironment() {
     if (m_desktopEnvSet)
         unsetenv("XDG_CURRENT_DESKTOP");
 
-    if (m_aqBackend->hasSession() && !Env::envEnabled("HYPRLAND_NO_SD_VARS") && !getenv("MANAGERPID")) {
+    if (shouldManageSdEnv()) {
 #ifdef USES_SYSTEMD
         if (m_sdSessionTarget)
             // stopping hyprland-session doesn't wait for dependent services; this does
@@ -554,7 +574,8 @@ void CCompositor::cleanEnvironment() {
 #endif
         const auto CMD =
 #ifdef USES_SYSTEMD
-            "systemctl --user unset-environment DISPLAY WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE XDG_CURRENT_DESKTOP QT_QPA_PLATFORMTHEME PATH XDG_DATA_DIRS && hash "
+            "systemctl --user unset-environment DISPLAY WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE XDG_CURRENT_DESKTOP "
+            "XDG_SESSION_TYPE QT_QPA_PLATFORMTHEME PATH XDG_DATA_DIRS && hash "
             "dbus-update-activation-environment 2>/dev/null && "
 #endif
             "dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP HYPRLAND_INSTANCE_SIGNATURE QT_QPA_PLATFORMTHEME PATH XDG_DATA_DIRS";
@@ -576,8 +597,13 @@ void CCompositor::cleanup() {
 
     writeWatchdogFd("end");
 
-    signal(SIGABRT, SIG_DFL);
-    signal(SIGSEGV, SIG_DFL);
+    for (const auto& s : UNRECOVERABLE_SIGNALS) {
+        // this could replace libwayland's handler, which is still needed while we clean up
+        if (s == SIGBUS)
+            continue;
+
+        signal(s, SIG_DFL);
+    }
 
     removeLockFile();
 
@@ -626,12 +652,14 @@ void CCompositor::cleanup() {
     Debug::overlay().reset();
     IPC::Socket2::sock().reset();
     g_pSessionLockManager.reset();
+    Toolkit::host().reset();
     g_pHyprRenderer.reset();
     g_pProtocolManager.reset();
     g_pHyprOpenGL.reset();
     Render::g_pShaderLoader.reset();
     Keybinds::mgr().reset();
     Config::mgr().reset();
+    Toolkit::decorations().reset();
     g_layoutManager.reset();
     ErrorOverlay::overlay().reset();
     g_pXWaylandManager.reset();
@@ -709,6 +737,9 @@ void CCompositor::initManagers(eManagersInitStage stage) {
 
             LOG(Log::DEBUG, "Creating the HyprRenderer!");
             g_pHyprRenderer = makeUnique<CHyprGLRenderer>();
+
+            LOG(Log::DEBUG, "Creating the hyprtoolkit host!");
+            Toolkit::host()->init();
 
             LOG(Log::DEBUG, "Creating the ProtocolManager!");
             g_pProtocolManager = makeUnique<CProtocolManager>();
@@ -797,22 +828,19 @@ void CCompositor::removeLockFile() {
 void CCompositor::startCompositor() {
     signal(SIGPIPE, SIG_IGN);
 
-    if (
-        /* Session-less Hyprland usually means a nest, don't update the env in that case */
-        m_aqBackend->hasSession() &&
-        /* Activation environment management is not disabled */
-        !Env::envEnabled("HYPRLAND_NO_SD_VARS") &&
-        /* Being executed under systemd */
-        !getenv("MANAGERPID")) {
+    if (shouldManageSdEnv()) {
         const auto CMD =
 #ifdef USES_SYSTEMD
-            "systemctl --user import-environment DISPLAY WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE XDG_CURRENT_DESKTOP QT_QPA_PLATFORMTHEME PATH XDG_DATA_DIRS && hash "
+            "systemctl --user import-environment DISPLAY WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE XDG_CURRENT_DESKTOP "
+            "XDG_SESSION_TYPE QT_QPA_PLATFORMTHEME PATH XDG_DATA_DIRS && hash "
             "dbus-update-activation-environment 2>/dev/null && "
 #endif
-            "dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP HYPRLAND_INSTANCE_SIGNATURE QT_QPA_PLATFORMTHEME PATH XDG_DATA_DIRS";
+            "dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP "
+            "XDG_SESSION_TYPE HYPRLAND_INSTANCE_SIGNATURE QT_QPA_PLATFORMTHEME PATH XDG_DATA_DIRS";
         Config::Supplementary::executor()->spawn(CMD);
 #ifdef USES_SYSTEMD
-        if (!Env::envEnabled("HYPRLAND_NO_SD_TARGET")) {
+        /* Being executed under systemd */
+        if (!getenv("MANAGERPID") && !Env::envEnabled("HYPRLAND_NO_SD_TARGET")) {
             m_sdSessionTarget = true;
             Config::Supplementary::executor()->spawn("systemctl --user start hyprland-session.target");
         }
@@ -897,9 +925,9 @@ Vector2D CCompositor::parseWindowVectorArgsRelative(const std::string& args, con
 }
 
 void CCompositor::performUserChecks() {
-    static auto PNOCHECKXDG      = CConfigValue<Config::INTEGER>("misc:disable_xdg_env_checks");
-    static auto PNOCHECKGUIUTILS = CConfigValue<Config::INTEGER>("misc:disable_hyprland_guiutils_check");
-    static auto PNOWATCHDOG      = CConfigValue<Config::INTEGER>("misc:disable_watchdog_warning");
+    static auto PNOCHECKXDG      = CConfigValue<Config::BOOL>("misc:disable_xdg_env_checks");
+    static auto PNOCHECKGUIUTILS = CConfigValue<Config::BOOL>("misc:disable_hyprland_guiutils_check");
+    static auto PNOWATCHDOG      = CConfigValue<Config::BOOL>("misc:disable_watchdog_warning");
 
     if (!*PNOCHECKXDG) {
         const auto CURRENT_DESKTOP_ENV = getenv("XDG_CURRENT_DESKTOP");
@@ -995,20 +1023,11 @@ PImageDescription CCompositor::getHDRImageDescription() {
         return getDefaultImageDescription();
     }
 
-    return State::monitorState()->monitors().size() == 1 && State::monitorState()->monitors()[0]->m_output &&
-            State::monitorState()->monitors()[0]->m_output->parsedEDID.hdrMetadata.has_value() ?
-        CImageDescription::from(SImageDescription{.transferFunction    = NColorManagement::CM_TRANSFER_FUNCTION_ST2084_PQ,
-                                                  .primariesNameSet    = true,
-                                                  .primariesNamed      = NColorManagement::CM_PRIMARIES_BT2020,
-                                                  .primaries           = NColorManagement::getPrimaries(NColorManagement::CM_PRIMARIES_BT2020),
-                                                  .masteringPrimaries  = State::monitorState()->monitors()[0]->getMasteringPrimaries(),
-                                                  .luminances          = {.min       = State::monitorState()->monitors()[0]->minLuminance(HDR_MIN_LUMINANCE),
-                                                                          .max       = State::monitorState()->monitors()[0]->maxLuminance(HDR_MAX_LUMINANCE),
-                                                                          .reference = HDR_REF_LUMINANCE},
-                                                  .masteringLuminances = State::monitorState()->monitors()[0]->getMasteringLuminances(),
-                                                  .maxCLL              = State::monitorState()->monitors()[0]->maxCLL(),
-                                                  .maxFALL             = State::monitorState()->monitors()[0]->maxFALL()}) :
-        DEFAULT_HDR_IMAGE_DESCRIPTION;
+    const auto& MONITORS = State::monitorState()->monitors();
+    if (MONITORS.size() != 1 || !MONITORS[0]->m_output || !MONITORS[0]->m_output->parsedEDID.hdrMetadata.has_value())
+        return DEFAULT_HDR_IMAGE_DESCRIPTION;
+
+    return MONITORS[0]->getHDRImageDescription(NCMType::CM_HDR);
 }
 
 bool CCompositor::shouldChangePreferredImageDescription() {

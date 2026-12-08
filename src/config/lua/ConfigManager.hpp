@@ -37,6 +37,7 @@ namespace Config::Lua {
     class CConfigManager;
     class CConfigManagerPluginLuaTestAccessor;
     class CLuaCaller;
+    class CLuaToolkit;
 }
 
 namespace Config::Lua::Layouts {
@@ -97,6 +98,7 @@ namespace Config::Lua {
         void                                     addEvalIssue(const Config::SConfigError& err);
 
         std::expected<void, std::string>         registerLuaLayoutProvider(std::string name, lua_State* L, int providerTableIdx);
+        std::expected<void, std::string>         registerLuaDecorationProvider(std::string name, lua_State* L, int specIdx);
         SP<SLuaStateLifetime>                    luaStateLifetime() const;
         CLuaCaller&                              caller();
 
@@ -118,12 +120,12 @@ namespace Config::Lua {
 
         std::vector<std::string>                             m_registeredPlugins;
 
-        std::unordered_map<std::string, UP<ILuaConfigValue>> m_configValues;
+        std::unordered_map<std::string, SP<ILuaConfigValue>> m_configValues;
 
         struct SDeviceConfig {
             SDeviceConfig();
 
-            std::unordered_map<std::string, UP<ILuaConfigValue>> values;
+            std::unordered_map<std::string, SP<ILuaConfigValue>> values;
         };
 
         std::unordered_map<std::string, SDeviceConfig> m_deviceConfigs;
@@ -137,9 +139,10 @@ namespace Config::Lua {
       private:
         void                                         reinitLuaState();
         void                                         postConfigReload();
-        void                                         registerValue(const char* name, UP<ILuaConfigValue>&& val);
+        void                                         registerValue(const char* name, SP<ILuaConfigValue>&& val);
         void                                         cleanTimers();
         void                                         clearLuaLayoutProviders();
+        void                                         clearLuaDecorationProviders();
         std::string                                  luaConfigValueName(const std::string& s);
         std::expected<void, std::string>             registerPluginLuaFunctionInState(uint64_t id, const std::string& namespace_, const std::string& name);
         std::expected<void, std::string>             unregisterPluginLuaFunctionInState(const std::string& namespace_, const std::string& name);
@@ -150,6 +153,7 @@ namespace Config::Lua {
         bool                                         m_ownsLuaState = false;
         SP<SLuaStateLifetime>                        m_luaStateLifetime;
         UP<CLuaCaller>                               m_caller;
+        UP<CLuaToolkit>                              m_toolkit;
 
         bool                                         m_lastConfigVerificationWasSuccessful = true;
         bool                                         m_isFirstLaunch                       = true;
@@ -161,6 +165,7 @@ namespace Config::Lua {
         std::string                                  m_mainConfigPath;
 
         std::vector<SP<Layouts::SLuaLayoutProvider>> m_luaLayoutProviders;
+        std::vector<std::string>                     m_luaDecorations; // registered by this config
 
         // additional deprecation notices, added at runtime
         std::vector<std::pair<std::string, std::string>> m_extraDeprecations;

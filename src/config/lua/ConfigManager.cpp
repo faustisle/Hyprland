@@ -1,5 +1,6 @@
 #include "ConfigManager.hpp"
 #include "LuaCaller.hpp"
+#include "LuaToolkit.hpp"
 #include "../../desktop/view/window/WindowPresentation.hpp"
 #include "LuaBindings.hpp"
 #include "DefaultConfig.hpp"
@@ -406,7 +407,7 @@ CConfigManager::SDeviceConfig::SDeviceConfig() {
     }
 
     // emplace the special keybinds one
-    values.emplace("keybinds", makeUnique<CLuaConfigBool>(true));
+    values.emplace("keybinds", makeShared<CLuaConfigBool>(true));
 }
 
 CConfigManager::CConfigManager() : m_mainConfigPath(Supplementary::Jeremy::getMainConfigPath()->path) {
@@ -423,10 +424,13 @@ CConfigManager::CConfigManager() : m_mainConfigPath(Supplementary::Jeremy::getMa
 }
 
 CConfigManager::~CConfigManager() {
+    // decorations hold event subscriptions
+    clearLuaDecorationProviders();
     m_eventHandler.reset();
 
     cleanTimers();
     clearLuaLayoutProviders();
+    m_toolkit.reset();
 
     if (m_luaStateLifetime)
         m_luaStateLifetime->state = nullptr;
@@ -459,7 +463,7 @@ eConfigManagerType CConfigManager::type() {
     return CONFIG_LUA;
 }
 
-void CConfigManager::registerValue(const char* name, UP<ILuaConfigValue>&& val) {
+void CConfigManager::registerValue(const char* name, SP<ILuaConfigValue>&& val) {
     m_configValues.emplace(name, std::move(val));
 }
 
@@ -472,10 +476,15 @@ void CConfigManager::cleanTimers() {
 }
 
 void CConfigManager::reinitLuaState() {
+    // decorations hold event subscriptions
+    clearLuaDecorationProviders();
     m_eventHandler.reset();
 
     cleanTimers();
     clearLuaLayoutProviders();
+
+    // toolkit bindings have to retire before lua_close
+    m_toolkit.reset();
 
     if (m_luaStateLifetime)
         m_luaStateLifetime->state = nullptr;
@@ -527,6 +536,8 @@ void CConfigManager::reinitLuaState() {
         lua_setglobal(m_lua, "require"); // safe require as `require`
     } else
         lua_pop(m_lua, 1);
+
+    m_toolkit = makeUnique<CLuaToolkit>(m_lua, *m_caller, [this](std::string&& e) { addError(std::move(e)); });
 
     Bindings::registerBindings(m_lua, this);
 
@@ -679,6 +690,7 @@ void CConfigManager::reload() {
     g_pTrackpadGestures->clearGestures();
     cleanTimers();
     clearLuaLayoutProviders();
+    clearLuaDecorationProviders();
     clearDeprecations();
     m_luaWindowRules.clear();
     m_luaLayerRules.clear();
@@ -822,7 +834,7 @@ void CConfigManager::postConfigReload() {
     Config::Supplementary::refresher()->scheduleRefresh(Supplementary::REFRESH_ALL);
 
     Event::bus()->m_events.config.reloaded.emit();
-    if (IPC::Socket2::sock())
+    if (!g_pCompositor->m_onlyConfigVerification && IPC::Socket2::sock())
         IPC::Socket2::sock()->postEvent({"configreloaded", ""});
 }
 
@@ -859,7 +871,9 @@ std::optional<std::string> CConfigManager::eval(const std::string& code, bool re
     m_isEvaluating = true;
     m_isREPL       = repl;
 
-    Hyprutils::Utils::CScopeGuard x([this] {
+    const int                     STACK_BASE = lua_gettop(m_lua);
+    Hyprutils::Utils::CScopeGuard x([this, STACK_BASE] {
+        lua_settop(m_lua, STACK_BASE);
         m_isEvaluating = false;
         m_isREPL       = false;
     });
@@ -875,18 +889,27 @@ std::optional<std::string> CConfigManager::eval(const std::string& code, bool re
     }
 
     if (m_caller->guardedPCall(m_lua, 0, LUA_MULTRET, 0, CLuaCaller::LUA_TIMEOUT_EVAL_MS, "hyprctl eval") != LUA_OK) {
-        std::string err = lua_tostring(m_lua, -1);
+        std::string err = m_caller->errorToString(m_lua, -1);
         lua_pop(m_lua, 1);
         return std::format("error: {}", err);
-    } else if (lua_gettop(m_lua) > 0) {
+    } else if (lua_gettop(m_lua) > STACK_BASE) {
         // print returned values to repl
         int         nstack = lua_gettop(m_lua);
         std::string out;
-        for (int i = 1; i <= nstack; ++i) {
-            out += std::format("{}\t", luaL_tolstring(m_lua, i, nullptr));
+        for (int i = STACK_BASE + 1; i <= nstack; ++i) {
+            lua_pushcfunction(m_lua, [](lua_State* L) {
+                luaL_tolstring(L, 1, nullptr);
+                return 1;
+            });
+            lua_pushvalue(m_lua, i);
+
+            if (m_caller->guardedPCall(m_lua, 1, 1, 0, CLuaCaller::LUA_TIMEOUT_EVAL_MS, "hyprctl eval __tostring") != LUA_OK)
+                return std::format("error: {}", m_caller->errorToString(m_lua, -1));
+
+            out += std::format("{}\t", lua_tostring(m_lua, -1));
             lua_pop(m_lua, 1);
         }
-        lua_pop(m_lua, nstack);
+        lua_pop(m_lua, nstack - STACK_BASE);
         out.pop_back();
         m_prints.emplace_back(out);
     }

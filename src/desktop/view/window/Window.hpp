@@ -31,6 +31,7 @@ namespace Config {
 
 namespace Render {
     struct SWindowRenderPresentation;
+    class IFramebuffer;
 }
 
 namespace Layout {
@@ -258,6 +259,7 @@ namespace Desktop::View {
         bool                       isNotResponding();
         bool                       priorityFocus();
         SP<CWLSurfaceResource>     getSolitaryResource() const;
+        void                       tearOnSurfaceCommit(SP<CWLSurfaceResource> surface, bool hadDamage);
         std::optional<Vector2D>    calculateExpression(const Math::SExpressionVec2& expr);
         std::optional<Vector2D>    minSize();
         std::optional<Vector2D>    maxSize();
@@ -295,6 +297,13 @@ namespace Desktop::View {
         WP<Monitor::CMonitorWindowTransaction> m_geometryTransaction;
         bool                                   m_geometryTransactionsBlocked = false;
 
+        struct SCloseSnapshots {
+            SP<Render::IFramebuffer> monitor;
+            SP<Render::IFramebuffer> workspace;
+        };
+        std::optional<SCloseSnapshots> m_closeSnapshots;
+        void                           captureCloseSnapshots();
+
         friend class Monitor::CMonitorWindowTransaction;
         friend class ::CMonitorWindowTransactionTest;
 
@@ -306,6 +315,7 @@ namespace Desktop::View {
         void         destroyWindow();
         void         onUpdateState(const SBackendStateRequest& request);
         void         onUpdateMeta(const SBackendMetadata& metadata);
+        void         onUpdateTraits();
         void         onSurfaceChanged(SP<CWLSurfaceResource> surface);
         void         onConfigureRequest(const CBox& box);
         void         onGeometryChanged(const CBox& box);
@@ -340,10 +350,12 @@ namespace Desktop::View {
         struct {
             CHyprSignalListener map;
             CHyprSignalListener unmap;
+            CHyprSignalListener preUnmap;
             CHyprSignalListener commit;
             CHyprSignalListener destroy;
             CHyprSignalListener surfaceChanged;
             CHyprSignalListener metadataChanged;
+            CHyprSignalListener traitsChanged;
             CHyprSignalListener stateRequest;
             CHyprSignalListener configureRequest;
             CHyprSignalListener geometryChanged;

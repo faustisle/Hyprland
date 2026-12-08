@@ -40,7 +40,7 @@ COutputCommitCoordinator::~COutputCommitCoordinator() {
 }
 
 bool COutputCommitCoordinator::asyncEnabled() const {
-    static auto PASYNCCOMMIT = CConfigValue<Config::INTEGER>("render:async_commit");
+    static auto PASYNCCOMMIT = CConfigValue<Config::BOOL>("render:async_commit");
 
     // Forced tearing is only useful when commits are not paced to vblank, so
     // it implies the asynchronous commit path.
@@ -153,6 +153,10 @@ COutputCommitCoordinator::eSubmitResult COutputCommitCoordinator::submitFrame(SF
     const auto CAPS = m_monitor->m_output->commitCapabilities();
 
     LOG(Log::TRACE, "COutputCommitCoordinator: submit() with caps={}", m_monitor->m_name, sc<uint32_t>(CAPS));
+
+    // can't tear and modeset at the same time
+    if (frame.tearing && m_monitor->m_output->state->needsReconfig())
+        frame.tearing = false;
 
     // KMS refuses a second commit while a flip is armed. That is a deferral,
     // not a failure: treating it as one (damageEntire + immediate retry) turns

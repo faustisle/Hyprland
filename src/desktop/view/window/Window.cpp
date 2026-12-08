@@ -135,12 +135,16 @@ void CWindow::initialize() {
 }
 
 void CWindow::attachBackendListeners() {
+    if (const auto SURFACE = m_backend->surface(); SURFACE && !m_backend->isX11())
+        m_backendListeners.preUnmap = SURFACE->m_events.preUnmap.listen([this] { captureCloseSnapshots(); });
+
     m_backendListeners.map               = m_backend->m_events.map.listen([this] { mapWindow(); });
     m_backendListeners.unmap             = m_backend->m_events.unmap.listen([this] { unmapWindow(); });
     m_backendListeners.commit            = m_backend->m_events.commit.listen([this](bool initial) { commitWindow(initial); });
     m_backendListeners.destroy           = m_backend->m_events.destroy.listen([this] { destroyWindow(); });
     m_backendListeners.surfaceChanged    = m_backend->m_events.surfaceChanged.listen([this](const auto& surface) { onSurfaceChanged(surface); });
     m_backendListeners.metadataChanged   = m_backend->m_events.metadataChanged.listen([this](const auto& metadata) { onUpdateMeta(metadata); });
+    m_backendListeners.traitsChanged     = m_backend->m_events.traitsChanged.listen([this] { onUpdateTraits(); });
     m_backendListeners.stateRequest      = m_backend->m_events.stateRequest.listen([this](const auto& request) { onUpdateState(request); });
     m_backendListeners.configureRequest  = m_backend->m_events.configureRequest.listen([this](const auto& box) { onConfigureRequest(box); });
     m_backendListeners.geometryChanged   = m_backend->m_events.geometryChanged.listen([this](const auto& box) { onGeometryChanged(box); });
@@ -250,10 +254,10 @@ std::optional<CBox> CWindow::surfaceLogicalBox() const {
 }
 
 SBoxExtents CWindow::getFullWindowExtents() const {
-    const int BORDERSIZE = m_presentation->borderSize();
+    const int BORDERSIZE = m_presentation->renderBorderSize();
 
     if (m_ruleApplicator->dimAround().valueOrDefault()) {
-        if (const auto PMONITOR = m_monitor.lock(); PMONITOR)
+        if (const auto PMONITOR = m_presentation->monitor(); PMONITOR)
             return {.topLeft     = {m_realPosition->value().x - PMONITOR->m_position.x, m_realPosition->value().y - PMONITOR->m_position.y},
                     .bottomRight = {PMONITOR->m_size.x - (m_realPosition->value().x - PMONITOR->m_position.x),
                                     PMONITOR->m_size.y - (m_realPosition->value().y - PMONITOR->m_position.y)}};
@@ -290,7 +294,7 @@ SBoxExtents CWindow::getFullWindowExtents() const {
 
 CBox CWindow::getFullWindowBoundingBox() const {
     if (m_ruleApplicator->dimAround().valueOrDefault()) {
-        if (const auto PMONITOR = m_monitor.lock(); PMONITOR)
+        if (const auto PMONITOR = m_presentation->monitor(); PMONITOR)
             return {PMONITOR->m_position.x, PMONITOR->m_position.y, PMONITOR->m_size.x, PMONITOR->m_size.y};
     }
 
@@ -455,23 +459,16 @@ void CWindow::moveToWorkspace(PHLWORKSPACE pWorkspace) {
 
     syncInitialWorkspaceToken(pWorkspace);
 
-    static auto PCLOSEONLASTSPECIAL = CConfigValue<Config::INTEGER>("misc:close_special_on_empty");
+    static auto PCLOSEONLASTSPECIAL = CConfigValue<Config::BOOL>("misc:close_special_on_empty");
 
     const auto  OLDWORKSPACE = m_workspace;
-
-    if (OLDWORKSPACE->visible()) {
-        m_presentation->alpha(WINDOW_ALPHA_MOVE_TO_WORKSPACE)->setValueAndWarp(1.F);
-        *m_presentation->alpha(WINDOW_ALPHA_MOVE_TO_WORKSPACE) = 0.F;
-        m_presentation->alpha(WINDOW_ALPHA_MOVE_TO_WORKSPACE)->setCallbackOnEnd([this](auto) {
-            m_presentation->alpha(WINDOW_ALPHA_MOVE_TO_WORKSPACE)->setValueAndWarp(1.F);
-            m_presentation->resetMonitorMovedFrom();
-        });
-        m_presentation->setMonitorMovedFrom(OLDWORKSPACE ? OLDWORKSPACE->monitorID() : -1);
-    }
+    const bool  WASVISIBLE   = OLDWORKSPACE && OLDWORKSPACE->visible();
+    m_presentation->stageWorkspace();
 
     m_workspace = pWorkspace;
+    m_presentation->animateWorkspaceMove(OLDWORKSPACE, WASVISIBLE);
     updateFullscreenInputState();
-    *m_presentation->alpha(WINDOW_ALPHA_FULLSCREEN) = isBlockedByFullscreen() ? 0.F : 1.F;
+    m_presentation->setFullscreenAlpha(isBlockedByFullscreen() ? 0.F : 1.F);
 
     m_presentation->setAnimationsToMove();
 
@@ -493,7 +490,7 @@ void CWindow::moveToWorkspace(PHLWORKSPACE pWorkspace) {
 }
 
 void CWindow::onUnmap() {
-    static auto PCLOSEONLASTSPECIAL = CConfigValue<Config::INTEGER>("misc:close_special_on_empty");
+    static auto PCLOSEONLASTSPECIAL = CConfigValue<Config::BOOL>("misc:close_special_on_empty");
     static auto PINITIALWSTRACKING  = CConfigValue<Config::INTEGER>("misc:initial_workspace_tracking");
 
     if (!m_initialWorkspaceToken.empty()) {
@@ -630,7 +627,7 @@ bool CWindow::shouldBlur() const {
 }
 
 bool CWindow::shouldBlur(const Render::SWindowRenderPresentation& presentation) const {
-    static auto PBLUR = CConfigValue<Config::INTEGER>("decoration:blur:enabled");
+    static auto PBLUR = CConfigValue<Config::BOOL>("decoration:blur:enabled");
     if (!*PBLUR)
         return false;
 
@@ -651,16 +648,7 @@ void CWindow::onInputBlockStateUpdated(bool blocked) {
 }
 
 bool CWindow::isAllowedOverFullscreen() const {
-
-    if (!m_workspace)
-        return false;
-
-    const auto FSWINDOW = Fullscreen::controller()->getFullscreenWindow(m_workspace);
-    return m_fullscreenPolicy->effectiveAllowedOverFullscreen({
-        .isFullscreenWindow    = m_self == Fullscreen::controller()->getFullscreenWindow(m_workspace, true),
-        .pinned                = sc<bool>(m_state & WINDOW_STATE_PINNED),
-        .groupedWithFullscreen = FSWINDOW && FSWINDOW->grouping().group() && FSWINDOW->grouping().group()->has(m_self.lock()),
-    });
+    return Fullscreen::controller()->isAllowedOverFullscreen(m_self.lock());
 }
 
 bool CWindow::isBlockedByFullscreen() const {
@@ -700,7 +688,7 @@ void CWindow::updateWindowData(const Config::CWorkspaceRule& workspaceRule) {
     else
         m_ruleApplicator->borderSize().matchOptional(std::nullopt, Desktop::Types::PRIORITY_WORKSPACE_RULE);
     m_ruleApplicator->decorate().matchOptional(workspaceRule.m_decorate, Desktop::Types::PRIORITY_WORKSPACE_RULE);
-    m_ruleApplicator->rounding().matchOptional(workspaceRule.m_noRounding.value_or(false) ? std::optional<Config::INTEGER>(0) : std::nullopt,
+    m_ruleApplicator->rounding().matchOptional(workspaceRule.m_noRounding.value_or(false) ? std::optional<Config::CCornersData>(0) : std::nullopt,
                                                Desktop::Types::PRIORITY_WORKSPACE_RULE);
     m_ruleApplicator->noShadow().matchOptional(workspaceRule.m_noShadow, Desktop::Types::PRIORITY_WORKSPACE_RULE);
 
@@ -726,7 +714,7 @@ bool CWindow::isScrollTouchpadOverridden() {
 }
 
 bool CWindow::canBeTorn() {
-    static auto PTEARING = CConfigValue<Config::INTEGER>("general:allow_tearing");
+    static auto PTEARING = CConfigValue<Config::BOOL>("general:allow_tearing");
     return m_ruleApplicator->tearing().valueOr(sc<bool>(m_hints & WINDOW_HINT_TEAR)) && *PTEARING;
 }
 
@@ -843,7 +831,7 @@ void CWindow::activate(bool force) {
     if (m_target->floating())
         Desktop::windowState()->raise(m_self.lock());
 
-    Desktop::focusState()->fullWindowFocus(m_self.lock(), FOCUS_REASON_DESKTOP_STATE_CHANGE);
+    Desktop::focusState()->fullWindowFocus(m_self.lock(), FOCUS_REASON_SWITCH_TO_WINDOW_HARD);
     warpCursor();
 }
 
@@ -952,6 +940,10 @@ void CWindow::onUpdateMeta(const SBackendMetadata& metadata) {
     }
 }
 
+void CWindow::onUpdateTraits() {
+    m_ruleApplicator->propertiesChanged(Desktop::Rule::RULE_PROP_CSD);
+}
+
 void CWindow::onSurfaceChanged(SP<CWLSurfaceResource> surface) {
     if (surface && !m_wlSurface->resource())
         m_wlSurface->assign(surface, m_self.lock());
@@ -1020,7 +1012,7 @@ void CWindow::onConfigureRequest(const CBox& box) {
 }
 
 void CWindow::warpCursor(bool force) {
-    static auto PERSISTENTWARPS        = CConfigValue<Config::INTEGER>("cursor:persistent_warps");
+    static auto PERSISTENTWARPS        = CConfigValue<Config::BOOL>("cursor:persistent_warps");
     const auto  coords                 = m_relativeCursorCoordsOnLastWarp;
     m_relativeCursorCoordsOnLastWarp.x = -1; // reset m_vRelativeCursorCoordsOnLastWarp
 
@@ -1169,7 +1161,7 @@ void CWindow::mapWindow() {
     static auto                         PDIMSTRENGTH       = CConfigValue<Config::FLOAT>("decoration:dim_strength");
     static auto                         PNEWTAKESOVERFS    = CConfigValue<Config::INTEGER>("misc:on_focus_under_fullscreen");
     static auto                         PINITIALWSTRACKING = CConfigValue<Config::INTEGER>("misc:initial_workspace_tracking");
-    static auto                         PAUTOGROUP         = CConfigValue<Config::INTEGER>("group:auto_group");
+    static auto                         PAUTOGROUP         = CConfigValue<Config::BOOL>("group:auto_group");
 
     auto                                PMONITOR = Desktop::focusState()->monitor();
     if (!Desktop::focusState()->monitor()) {
@@ -1616,8 +1608,30 @@ void CWindow::mapWindow() {
     PWORKSPACE->ready();
 }
 
+void CWindow::captureCloseSnapshots() {
+    if (!mapped() || m_closeSnapshots)
+        return;
+
+    // A tiled close may need its last image until the remaining tiles resize,
+    // even when close animations are disabled.
+    static const auto PTIMEOUT = CConfigValue<Config::INTEGER>("misc:transaction_timeout");
+    const bool FOR_TRANSACTION = !m_target->floating() && m_monitor && m_monitor->m_windowTransaction && (*PTIMEOUT > 0 || m_monitor->m_windowTransaction->hasPendingChanges());
+    const bool WANT_SNAPSHOT   = FOR_TRANSACTION || !m_ruleApplicator->noAnim().valueOrDefault();
+    m_closeSnapshots           = SCloseSnapshots{
+        .monitor   = WANT_SNAPSHOT && g_pHyprRenderer->shouldRenderWindow(m_self.lock()) ? g_pHyprRenderer->makeSnapshotFB(m_self.lock()) : nullptr,
+        .workspace = WANT_SNAPSHOT ? g_pHyprRenderer->makeSnapshotFB(m_self.lock(), Render::eSceneMode::WORKSPACE_WINDOWS) : nullptr,
+    };
+}
+
 void CWindow::unmapWindow() {
-    const auto PENDING_SIZE = m_pendingGeometry.transform([](const auto& geometry) { return geometry.box.size(); });
+    const auto TRANSACTION = m_monitor ? WP<Monitor::CMonitorWindowTransaction>(m_monitor->m_windowTransaction) : nullptr;
+    if (TRANSACTION)
+        TRANSACTION->beginLayoutUpdate();
+    const Hyprutils::Utils::CScopeGuard transactionGuard([TRANSACTION] {
+        if (TRANSACTION)
+            TRANSACTION->endLayoutUpdate();
+    });
+    const auto                          PENDING_SIZE = m_pendingGeometry.transform([](const auto& geometry) { return geometry.box.size(); });
     cancelPendingGeometry();
     m_geometryTransactionsBlocked = true;
     const Hyprutils::Utils::CScopeGuard geometryGuard([this] { m_geometryTransactionsBlocked = false; });
@@ -1658,10 +1672,10 @@ void CWindow::unmapWindow() {
             Fullscreen::controller()->setFullscreenMode(m_self.lock(), Fullscreen::FSMODE_NONE, Fullscreen::FSMODE_NONE);
     }
 
-    // Allow the renderer to catch the last frame.
-    const auto SNAPSHOT =
-        g_pHyprRenderer->shouldRenderWindow(m_self.lock()) && !m_ruleApplicator->noAnim().valueOrDefault() ? g_pHyprRenderer->makeSnapshotFB(m_self.lock()) : nullptr;
-    const auto WORKSPACE_SNAPSHOT = !m_ruleApplicator->noAnim().valueOrDefault() ? g_pHyprRenderer->makeSnapshotFB(m_self.lock(), Render::eSceneMode::WORKSPACE_WINDOWS) : nullptr;
+    // Null-buffer commits captured before the old surface state was replaced;
+    // destroy-based unmaps can still capture the image here.
+    captureCloseSnapshots();
+    const auto SNAPSHOTS = std::exchange(m_closeSnapshots, std::nullopt);
 
     bool       wasLastWindow = WAS_FOCUSED;
     PHLWINDOW  nextInGroup   = RESTORED_SWALLOW_WINDOW ? RESTORED_SWALLOW_WINDOW : [this] -> PHLWINDOW {
@@ -1712,7 +1726,7 @@ void CWindow::unmapWindow() {
             if (*FOCUSONCLOSE == 1)
                 candidate = (Desktop::viewState()->hitTest().windowAt(g_pInputManager->getMouseCoordsInternal(),
                                                                       Desktop::View::RESERVED_EXTENTS | Desktop::View::INPUT_EXTENTS | Desktop::View::ALLOW_FLOATING));
-            else {
+            else if (m_workspace) {
                 const auto CAND = g_layoutManager->getNextCandidate(m_workspace->space(), layoutTarget());
                 if (CAND)
                     candidate = CAND->window();
@@ -1762,7 +1776,7 @@ void CWindow::unmapWindow() {
     m_realSize->setConfig(Config::animationTree()->getAnimationPropertyConfig("windowsOut"));
     m_presentation->alpha(WINDOW_ALPHA_FADE)->setConfig(Config::animationTree()->getAnimationPropertyConfig("fadeOut"));
 
-    Desktop::fadingOutState()->add(CWindowFadeout::create(m_self.lock(), SNAPSHOT, FADEOUTALPHA, WORKSPACE_SNAPSHOT));
+    Desktop::fadingOutState()->add(CWindowFadeout::create(m_self.lock(), SNAPSHOTS->monitor, FADEOUTALPHA, SNAPSHOTS->workspace));
 
     // recheck idle inhibitors
     g_pInputManager->recheckIdleInhibitorStatus();
@@ -1812,8 +1826,6 @@ void CWindow::commitWindow(bool initialCommit) {
     if (!m_workspace->visible())
         return;
 
-    const auto PMONITOR = m_monitor.lock();
-
     // damageSurface consumes damage, so snapshot it for the tearing check below
     const bool HADDAMAGE = !wlSurface()->resource()->m_current.damage.empty() || !wlSurface()->resource()->m_current.bufferDamage.empty();
 
@@ -1826,17 +1838,21 @@ void CWindow::commitWindow(bool initialCommit) {
     }
 
     // tearing: if solitary, redraw it. This still might be a single surface window
-    // Forced tearing applies to every window, not just ones that opted into the
-    // per-window tearing rule, so drive the same low-latency path for it.
-    if (PMONITOR && PMONITOR->m_solitaryClient.lock() == m_self.lock() && (canBeTorn() || PMONITOR->forceTearing()) && PMONITOR->m_tearingState.canTear &&
-        wlSurface()->resource()->m_current.texture && HADDAMAGE) {
+    tearOnSurfaceCommit(wlSurface()->resource(), HADDAMAGE);
+}
 
-        if (PMONITOR->m_tearingState.busy)
-            PMONITOR->m_tearingState.frameScheduledWhileBusy = true;
-        else {
-            PMONITOR->m_tearingState.nextRenderTorn = true;
-            g_pHyprRenderer->renderMonitor(PMONITOR);
-        }
+void CWindow::tearOnSurfaceCommit(SP<CWLSurfaceResource> surface, bool hadDamage) {
+    const auto PMONITOR = m_monitor.lock();
+
+    if (!hadDamage || !surface || !PMONITOR || PMONITOR->m_solitaryClient.lock() != m_self.lock() || (!canBeTorn() && !PMONITOR->forceTearing()) ||
+        !PMONITOR->m_tearingState.canTear || !surface->m_current.texture)
+        return;
+
+    if (PMONITOR->m_tearingState.busy)
+        PMONITOR->m_tearingState.frameScheduledWhileBusy = true;
+    else {
+        PMONITOR->m_tearingState.nextRenderTorn = true;
+        g_pHyprRenderer->renderMonitor(PMONITOR);
     }
 }
 
