@@ -1091,6 +1091,14 @@ void CMonitor::scheduleFrame(Aquamarine::IOutput::scheduleFrameReason reason) {
     if (!m_enabled)
         return;
 
+    // The tearing frame-rate limiter will reschedule when its gate opens.
+    // Avoid waking the backend frame scheduler for every pointer event while
+    // we are intentionally waiting.
+    if (m_commitCoordinator && m_commitCoordinator->frameRateLimited()) {
+        m_pendingFrame = true;
+        return;
+    }
+
     if (m_renderingActive)
         m_pendingFrame = true;
 

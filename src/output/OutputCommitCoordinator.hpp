@@ -56,6 +56,7 @@ namespace Monitor {
 
         bool                         asyncEnabled() const;
         bool                         canBeginFrame() const;
+        bool                         frameRateLimited() const;
         bool                         hasPendingCommit() const;
         bool                         ownsCommit(uint64_t id) const;
         bool                         shouldForwardCommitEvent() const;
