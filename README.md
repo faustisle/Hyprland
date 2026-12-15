@@ -20,6 +20,116 @@ The build is tuned for this fork's target machine: `-march=native`, `-O3`,
 disposable; delete `build/` if a stale CMake cache gets in the way. Aquamarine
 must be installed **before** Hyprland is configured.
 
+### Dependencies
+
+#### Arch Linux
+
+```sh
+sudo pacman -S --needed base-devel cmake ninja git pkgconf python \
+    wayland wayland-protocols libxkbcommon libinput libei seatd \
+    mesa libglvnd libdrm libdisplay-info hwdata \
+    cairo pango pixman libxcursor glib2 re2 muparser lcms2 libcanberra lua \
+    libxcb xcb-util-wm xcb-util-errors \
+    systemd-libs util-linux-libs \
+    hyprutils hyprlang hyprcursor hyprgraphics hyprtoolkit \
+    hyprwayland-scanner hyprland-protocols
+```
+
+`hyprtoolkit-lua` is the only build dependency that is not packaged. The AUR
+package `hyprtoolkit-lua-git` depends on the outdated `hyprtoolkit-git` (0.5.4),
+which conflicts with `hyprtoolkit` 0.8.0 in `extra`, so build it from source
+against the packaged hyprtoolkit instead:
+
+```sh
+git clone https://github.com/hyprwm/hyprtoolkit-lua
+cd hyprtoolkit-lua
+cmake --no-warn-unused-cli -DCMAKE_BUILD_TYPE:STRING=Release -DCMAKE_INSTALL_PREFIX:PATH=/usr -S . -B ./build
+cmake --build ./build --config Release --target all -j"$(nproc)"
+sudo cmake --install ./build
+```
+
+`glaze` is optional: Hyprland downloads a pinned copy with FetchContent at
+configure time when it is not installed, and `extra` has a system package if you
+prefer that. `udis86` is optional as well, only used for crash reports; it is in
+the AUR and Hyprland falls back to its bundled copy when it is missing.
+
+#### Void Linux
+
+```sh
+sudo xbps-install -S base-devel cmake ninja git pkgconf python3 \
+    wayland-devel wayland-protocols libxkbcommon-devel libinput-devel \
+    libei-devel seatd libseat-devel \
+    mesa libglvnd-devel libgbm-devel libdrm-devel libdisplay-info-devel \
+    hwids cairo-devel pango-devel pixman-devel libXcursor-devel glib-devel \
+    re2-devel muparser-devel lcms2-devel libcanberra-devel \
+    lua55 lua55-devel libuuid-devel \
+    libxcb-devel xcb-util-wm-devel xcb-util-errors-devel \
+    eudev-libudev-devel tomlplusplus-devel libzip-devel librsvg-devel \
+    libjpeg-turbo-devel libwebp-devel file-devel libpng-devel \
+    iniparser-devel abseil-cpp-devel \
+    hyprwayland-scanner
+```
+
+Notes:
+
+- `hwids` is Void's name for `hwdata`; it installs `hwdata.pc`.
+- Only `hyprwayland-scanner` and an outdated `hyprutils` (0.11.0, this fork needs
+  0.14.3 or newer) are in `current`. The rest of the stack is not packaged:
+  there is no official Void repository for it, so build each project from
+  source or write [xbps-src](https://github.com/void-linux/void-packages)
+  templates. Install them in this order before building Hyprland:
+  `hyprutils`, `hyprlang`, `hyprcursor`, `hyprgraphics`,
+  `hyprland-protocols`, `aquamarine`, `hyprtoolkit`, `hyprtoolkit-lua`.
+- `hyprtoolkit-lua` is not packaged; build it from
+  [hyprwm/hyprtoolkit-lua](https://github.com/hyprwm/hyprtoolkit-lua) with the
+  same clone/CMake/install commands shown for Arch.
+- `glaze` is not packaged. Hyprland fetches it with FetchContent at configure
+  time (this needs network access), or you can build it from source.
+- `udis86` is packaged, but optional (crash reports only).
+
+#### Fedora
+
+```sh
+sudo dnf install --best \
+    gcc-c++ make cmake ninja-build git pkgconf-pkg-config python3 \
+    wayland-devel wayland-protocols-devel libxkbcommon-devel libinput-devel \
+    libei-devel libeis-devel libseat-devel seatd \
+    mesa-libEGL-devel mesa-libgbm-devel libglvnd-devel libdrm-devel \
+    libdisplay-info-devel hwdata \
+    cairo-devel pango-devel pixman-devel libXcursor-devel glib2-devel \
+    re2-devel muParser-devel lcms2-devel libcanberra-devel lua lua-devel \
+    libxcb-devel xcb-util-wm-devel xcb-util-errors-devel \
+    systemd-devel libuuid-devel
+```
+
+Notes:
+
+- Fedora's own `hyprutils` (0.7.1) and `hyprgraphics` (0.1.5) are older than
+  this fork's minimums, and `aquamarine`, `hyprtoolkit`, `hyprtoolkit-lua`,
+  `hyprwayland-scanner`, `hyprland-protocols` and `glaze` are not packaged at
+  all. The [lionheartp/Hyprland](https://copr.fedorainfracloud.org/coprs/lionheartp/Hyprland/)
+  COPR tracks current versions for Fedora 44, 45 and rawhide:
+  ```sh
+  sudo dnf copr enable lionheartp/Hyprland
+  sudo dnf install --best aquamarine-devel hyprutils-devel hyprlang-devel \
+      hyprcursor-devel hyprgraphics-devel hyprtoolkit-devel \
+      hyprtoolkit-lua-devel hyprwayland-scanner-devel \
+      hyprland-protocols-devel glaze-devel
+  ```
+- The muparser package is called `muParser-devel`; its pkg-config name is still
+  `muparser`.
+- `udis86-devel` is optional (crash reports only); Hyprland falls back to its
+  bundled copy when it is missing.
+
+> [!IMPORTANT]
+> On Arch and Fedora, `hyprtoolkit` pulls the distribution's `aquamarine`
+> package. This fork still needs its own aquamarine installed over it, as shown
+> below. Do not let the package manager reinstall `aquamarine` afterwards
+> without rebuilding aquamarine and then Hyprland: mixing a distro aquamarine
+> with this Hyprland can shift the `IOutput` vtable and crash at startup.
+
+### Build
+
 ```sh
 # 1. aquamarine
 cd aquamarine
