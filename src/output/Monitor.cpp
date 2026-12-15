@@ -1861,10 +1861,17 @@ void CMonitor::recheckSolitary() {
     if (!PWORKSPACE)
         return;
 
+    // Cheapest rejection first: without a fullscreen window there is no
+    // candidate, so none of the workspace/layer/window validation can change
+    // the result. This runs on every rendered frame.
+    const auto CANDIDATE = Fullscreen::controller()->getFullscreenWindow(m_self.lock());
+    if (!CANDIDATE)
+        return;
+
     if (isSolitaryBlocked())
         return;
 
-    m_solitaryClient = Fullscreen::controller()->getFullscreenWindow(m_self.lock());
+    m_solitaryClient = CANDIDATE;
 }
 
 bool CMonitor::forceTearing() {
