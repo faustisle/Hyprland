@@ -17,6 +17,10 @@ using namespace Hyprutils::OS;
 static constexpr auto TIMER_TIMEOUT = std::chrono::milliseconds(1500);
 
 CANRManager::CANRManager() {
+    static auto PENABLEANR = CConfigValue<Config::INTEGER>("misc:enable_anr_dialog");
+    if (!*PENABLEANR)
+        return;
+
     if (!NFsUtils::executableExistsInPath("hyprland-dialog")) {
         LOG(Log::ERR, "hyprland-dialog missing from PATH, cannot start ANRManager");
         return;
