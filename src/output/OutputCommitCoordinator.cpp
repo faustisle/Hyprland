@@ -95,10 +95,11 @@ bool COutputCommitCoordinator::frameRateLimited() const {
     return !m_frameGateOpen;
 }
 
-void COutputCommitCoordinator::armFrameGate() {    static auto PLIMIT = CConfigValue<Config::INTEGER>("render:tearing_max_fps");
+void COutputCommitCoordinator::armFrameGate() {
+    static auto PLIMIT = CConfigValue<Config::INTEGER>("render:tearing_max_fps");
 
     const int LIMIT = sc<int>(*PLIMIT);
-    if (LIMIT <= 0 || !m_frameGate) {
+    if (!m_monitor || !m_monitor->forceTearing() || LIMIT <= 0 || !m_frameGate) {
         resetFrameGate();
         return;
     }
