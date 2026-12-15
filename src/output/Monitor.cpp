@@ -1881,7 +1881,34 @@ bool CMonitor::forceTearing() {
 }
 
 bool CMonitor::forceTearingSupported() {
-    return forceTearing() && m_tearingState.canTear && m_output && m_output->supportsTearing() && m_output->supportsTearingFormat(m_drmFormat);
+    if (!forceTearing() || !m_tearingState.canTear || !m_output || !m_output->supportsTearing())
+        return false;
+
+    // supportsTearingFormat() walks the plane's async format/modifier list and
+    // this is queried from every pointer event and every submit. Cache it for
+    // the current monitor/output/scanout format; reconnects and format changes
+    // invalidate it naturally.
+    struct SCache {
+        const CMonitor*      monitor = nullptr;
+        Aquamarine::IOutput* output  = nullptr;
+        uint32_t             format  = 0;
+        bool                 result  = false;
+        bool                 valid   = false;
+    };
+
+    static SCache cache;
+
+    if (!cache.valid || cache.monitor != this || cache.output != m_output.get() || cache.format != m_drmFormat) {
+        cache = {
+            .monitor = this,
+            .output  = m_output.get(),
+            .format  = m_drmFormat,
+            .result  = m_output->supportsTearingFormat(m_drmFormat),
+            .valid   = true,
+        };
+    }
+
+    return cache.result;
 }
 
 uint8_t CMonitor::isTearingBlocked(bool full) {
