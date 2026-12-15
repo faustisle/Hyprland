@@ -81,10 +81,20 @@ void CDecorationController::unregisterProvider(const std::string& name) {
 }
 
 void CDecorationController::syncWindow(PHLWINDOW window) {
-    if (!window || !toolkitAvailable())
+    if (!window)
         return;
 
     const auto WANTED = wantedDecorations(window);
+
+    // Bring up the embedded toolkit only when a registered provider is
+    // actually requested by this window, instead of allocating the backend at
+    // compositor startup.
+    const bool HAS_PROVIDER = std::ranges::any_of(WANTED, [this](const auto& name) { return m_providers.contains(name); });
+    if (HAS_PROVIDER && !toolkitAvailable())
+        Toolkit::host()->init();
+
+    if (!toolkitAvailable())
+        return;
 
     for (const auto& deco : liveDecorations()) {
         if (deco->window() != window || std::ranges::contains(WANTED, deco->provider()->name()))

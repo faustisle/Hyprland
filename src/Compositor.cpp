@@ -738,9 +738,6 @@ void CCompositor::initManagers(eManagersInitStage stage) {
             LOG(Log::DEBUG, "Creating the HyprRenderer!");
             g_pHyprRenderer = makeUnique<CHyprGLRenderer>();
 
-            LOG(Log::DEBUG, "Creating the hyprtoolkit host!");
-            Toolkit::host()->init();
-
             LOG(Log::DEBUG, "Creating the ProtocolManager!");
             g_pProtocolManager = makeUnique<CProtocolManager>();
 
