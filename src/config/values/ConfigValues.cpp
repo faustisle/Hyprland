@@ -628,7 +628,8 @@ std::vector<SP<IValue>> Values::getConfigValues() {
         MS<Int>("misc:float_force_onscreen", "whether existing floating windows must remain fully/partially on-screen", 0),
         // Latency-first default for this fork: publish layout changes immediately
         // instead of waiting up to a refresh for clients to reconfigure.
-        MS<Int>("misc:transaction_timeout", "in ms, how long to wait for clients to update before forcing the new layout. 0 disables transactions", 0, {.min = 0, .max = 250}),
+        MS<Int>("misc:transaction_timeout", "in ms, how long to wait for clients to update before forcing the new layout. 0 disables transactions", 50,
+                {.min = 0, .max = 250}),
         MS<Bool>("misc:workspace_persist_shared", "whether to automatically persist workspaces that are being screenshared", true),
 
         /*
@@ -699,6 +700,10 @@ std::vector<SP<IValue>> Values::getConfigValues() {
                 "maximum compositor frame rate while general:force_tearing is on. 0 disables the limit. The limit is free-running, so frames still "
                 "submit and tear immediately; it only stops the compositor rendering thousands of input-driven frames per second.",
                 150, {.min = 0, .max = 2000}),
+        MS<Bool>("render:tearing_vblank_sync",
+                "when forced tearing is on, pace frames to one per output vblank using the scanout boundary prediction, keeping the tear phase stable "
+                "and low latency. render:tearing_max_fps is used when this is disabled.",
+                true),
         MS<Bool>("render:tearing_ds_async_only",
                  "with general:force_tearing, only direct-scanout client buffers that the output can flip asynchronously. Other fullscreen buffers are "
                  "composited into the tearing swapchain instead of degrading to a vsync-paced synchronous flip.",

@@ -74,8 +74,7 @@ bool COutputCommitCoordinator::canBeginFrame() const {
     if (!m_monitor || !m_monitor->m_output)
         return !m_pending.has_value();
 
-    static auto PLIMIT = CConfigValue<Config::INTEGER>("render:tearing_max_fps");
-    if (m_monitor->forceTearing() && *PLIMIT > 0 && !m_frameGateOpen)
+    if (m_monitor->forceTearing() && !m_frameGateOpen)
         return false;
 
     // Render only when KMS has room for another commit. Rendering ahead of the
@@ -96,17 +95,38 @@ bool COutputCommitCoordinator::frameRateLimited() const {
 }
 
 void COutputCommitCoordinator::armFrameGate() {
-    static auto PLIMIT = CConfigValue<Config::INTEGER>("render:tearing_max_fps");
+    static auto PVBLANK = CConfigValue<Config::BOOL>("render:tearing_vblank_sync");
+    static auto PLIMIT  = CConfigValue<Config::INTEGER>("render:tearing_max_fps");
 
-    const int LIMIT = sc<int>(*PLIMIT);
-    if (!m_monitor || !m_monitor->forceTearing() || LIMIT <= 0 || !m_frameGate) {
+    if (!m_monitor || !m_monitor->forceTearing() || !m_frameGate) {
         resetFrameGate();
         return;
     }
 
-    const auto INTERVAL = std::chrono::microseconds(1'000'000 / std::max(1, LIMIT));
-    m_frameGateOpen     = false;
-    m_frameGate->updateTimeout(std::chrono::duration_cast<Time::steady_dur>(INTERVAL));
+    const auto       NOW = Time::steadyNow();
+    Time::steady_tp  openAt;
+
+    if (*PVBLANK) {
+        // One frame per refresh, starting just after the scanout boundary so
+        // the immediate async commit tears near the top of the screen at a
+        // stable phase instead of drifting against the vblank.
+        const auto PERIOD = std::chrono::duration_cast<Time::steady_dur>(
+            std::chrono::duration<double>(1.0 / std::max(1.F, m_monitor->m_refreshRate)));
+        const auto BOUNDARY = m_monitor->m_output->nextVBlank();
+
+        openAt = BOUNDARY && *BOUNDARY > NOW ? *BOUNDARY : NOW + PERIOD;
+        openAt += std::chrono::microseconds(500);
+    } else {
+        const int LIMIT = sc<int>(*PLIMIT);
+        if (LIMIT <= 0) {
+            resetFrameGate();
+            return;
+        }
+        openAt = NOW + std::chrono::microseconds(1'000'000 / std::max(1, LIMIT));
+    }
+
+    m_frameGateOpen = false;
+    m_frameGate->updateTimeout(std::chrono::duration_cast<Time::steady_dur>(openAt - NOW));
 }
 
 void COutputCommitCoordinator::resetFrameGate() {

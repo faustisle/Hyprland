@@ -37,17 +37,17 @@ sudo cmake --install ./build
 Latency defaults in this build:
 
 - `general:force_tearing` and `render:async_commit` default to on.
-- Forced tearing is capped at `render:tearing_max_fps` frames per second
-  (default `150`, `0` = unlimited). The limiter is free-running: submits still
-  happen immediately and tear, it just stops pointer motion from generating
-  hundreds to thousands of composites per second.
+- Forced tearing is paced to one frame per output vblank by default
+  (`render:tearing_vblank_sync`), starting just after the scanout boundary so
+  the tear phase stays stable and commits stay immediate. Set it to `0` to use
+  the free-running `render:tearing_max_fps` cap (default 150, `0` = unlimited).
 - Forced tearing scanouts any fullscreen window, including XWayland/Proton games
   that cannot advertise the `game` content type.
 - Client buffers that cannot be flipped asynchronously are composited into the
   tearing swapchain instead of being scanout with a vsync-paced sync flip
   (`render:tearing_ds_async_only`, on by default).
-- `misc:transaction_timeout` defaults to `0`, so layout changes are published
-  immediately. Set it to `50` to restore the old wait-for-client behaviour.
+- `misc:transaction_timeout` uses the upstream default of `50`. Set it to `0`
+  to publish layout changes immediately.
 - `HYPRLAND_TEARING_STATS=1` prints per-output tearing/submit/flip latency
   statistics once per second.
 
