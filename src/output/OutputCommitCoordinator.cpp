@@ -3,6 +3,8 @@
 #include "Monitor.hpp"
 #include "../config/ConfigValue.hpp"
 #include "../managers/eventLoop/EventLoopManager.hpp"
+#include "../managers/eventLoop/EventLoopTimer.hpp"
+#include "../helpers/time/Time.hpp"
 #include "../managers/screenshare/ScreenshareManager.hpp"
 #include "../protocols/PresentationTime.hpp"
 #include "../render/Renderer.hpp"
@@ -33,10 +35,28 @@ static uint64_t usSince(const std::chrono::steady_clock::time_point& from, const
 COutputCommitCoordinator::COutputCommitCoordinator(CMonitor* monitor) : m_monitor(monitor) {
     if (m_monitor && m_monitor->m_output)
         m_monitor->m_output->setPipelinedFrames(false);
+
+    // Frame-rate limiter for forced tearing. The gate is free-running from
+    // submit time, so on a hit it only delays the next render; commits stay
+    // immediate async flips and still tear.
+    m_frameGate = makeShared<CEventLoopTimer>(
+        std::nullopt,
+        [this](SP<CEventLoopTimer>, void*) {
+            m_frameGateOpen = true;
+            if (m_monitor && m_monitor->m_self)
+                m_monitor->scheduleFrame(Aquamarine::IOutput::AQ_SCHEDULE_NEEDS_FRAME);
+        },
+        nullptr);
+    g_pEventLoopManager->addTimer(m_frameGate);
 }
 
 COutputCommitCoordinator::~COutputCommitCoordinator() {
     cancelPending();
+    if (m_frameGate) {
+        m_frameGate->cancel();
+        g_pEventLoopManager->removeTimer(m_frameGate);
+        m_frameGate.reset();
+    }
 }
 
 bool COutputCommitCoordinator::asyncEnabled() const {
@@ -54,6 +74,10 @@ bool COutputCommitCoordinator::canBeginFrame() const {
     if (!m_monitor || !m_monitor->m_output)
         return !m_pending.has_value();
 
+    static auto PLIMIT = CConfigValue<Config::INTEGER>("render:tearing_max_fps");
+    if (m_monitor->forceTearing() && *PLIMIT > 0 && !m_frameGateOpen)
+        return false;
+
     // Render only when KMS has room for another commit. Rendering ahead of the
     // in-flight flip does not lower latency (the frame cannot be handed to the
     // backend until the flip completes) and the backend refuses commits while a
@@ -62,6 +86,26 @@ bool COutputCommitCoordinator::canBeginFrame() const {
         return false;
 
     return !m_pending.has_value();
+}
+
+void COutputCommitCoordinator::armFrameGate() {
+    static auto PLIMIT = CConfigValue<Config::INTEGER>("render:tearing_max_fps");
+
+    const int LIMIT = sc<int>(*PLIMIT);
+    if (LIMIT <= 0 || !m_frameGate) {
+        resetFrameGate();
+        return;
+    }
+
+    const auto INTERVAL = std::chrono::microseconds(1'000'000 / std::max(1, LIMIT));
+    m_frameGateOpen     = false;
+    m_frameGate->updateTimeout(std::chrono::duration_cast<Time::steady_dur>(INTERVAL));
+}
+
+void COutputCommitCoordinator::resetFrameGate() {
+    m_frameGateOpen = true;
+    if (m_frameGate)
+        m_frameGate->updateTimeout(std::nullopt);
 }
 
 bool COutputCommitCoordinator::hasPendingCommit() const {
@@ -177,6 +221,11 @@ COutputCommitCoordinator::eSubmitResult COutputCommitCoordinator::submitFrame(SF
     // Not busy anymore: a frame held from before is stale, the caller already
     // has a newer render to hand over.
     discardQueued();
+
+    if (frame.tearing)
+        armFrameGate();
+    else
+        resetFrameGate();
 
     if (!canSubmitAsync(frame))
         return submitSynchronously(std::move(frame));

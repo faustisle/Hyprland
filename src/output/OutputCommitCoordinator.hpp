@@ -8,6 +8,8 @@
 #include <optional>
 #include <chrono>
 
+class CEventLoopTimer;
+
 namespace Monitor {
     class CMonitor;
 
@@ -68,6 +70,8 @@ namespace Monitor {
 
       private:
         bool          canSubmitAsync(const SFrame& frame) const;
+        void          armFrameGate();
+        void          resetFrameGate();
         eSubmitResult submitSynchronously(SFrame&& frame);
         eSubmitResult submitFrame(SFrame&& frame);
         eSubmitResult deferFrame(SFrame&& frame);
@@ -106,6 +110,8 @@ namespace Monitor {
         uint64_t                              m_lastRenderUs       = 0;
         SStats                                m_stats;
         std::chrono::steady_clock::time_point m_lastPresentTime;
+        SP<CEventLoopTimer>                   m_frameGate;
+        bool                                  m_frameGateOpen   = true;
         bool                                  m_havePresentTime = false;
     };
 }

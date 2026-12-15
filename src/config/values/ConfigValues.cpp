@@ -695,6 +695,10 @@ std::vector<SP<IValue>> Values::getConfigValues() {
                 {.min = 0, .max = 2, .map = OptionMap{{"disable", 0}, {"hdr", 1}, {"hdredid", 2}}}),
         MS<Bool>("render:new_render_scheduling", "enable new render scheduling, which should improve FPS on underpowered devices.", false),
         MS<Bool>("render:async_commit", "Submit eligible output commits asynchronously.", true),
+        MS<Int>("render:tearing_max_fps",
+                "maximum compositor frame rate while general:force_tearing is on. 0 disables the limit. The limit is free-running, so frames still "
+                "submit and tear immediately; it only stops the compositor rendering thousands of input-driven frames per second.",
+                150, {.min = 0, .max = 2000}),
         MS<Bool>("render:tearing_ds_async_only",
                  "with general:force_tearing, only direct-scanout client buffers that the output can flip asynchronously. Other fullscreen buffers are "
                  "composited into the tearing swapchain instead of degrading to a vsync-paced synchronous flip.",

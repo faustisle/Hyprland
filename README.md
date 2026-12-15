@@ -37,6 +37,10 @@ sudo cmake --install ./build
 Latency defaults in this build:
 
 - `general:force_tearing` and `render:async_commit` default to on.
+- Forced tearing is capped at `render:tearing_max_fps` frames per second
+  (default `150`, `0` = unlimited). The limiter is free-running: submits still
+  happen immediately and tear, it just stops pointer motion from generating
+  hundreds to thousands of composites per second.
 - Forced tearing scanouts any fullscreen window, including XWayland/Proton games
   that cannot advertise the `game` content type.
 - Client buffers that cannot be flipped asynchronously are composited into the
