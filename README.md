@@ -1,4 +1,7 @@
 # Hyprland, now with global tearing.
+**Hyprland version:** 0.57.0  
+**Last upstream commit:** [`ec07a8189`](https://github.com/hyprwm/Hyprland/commit/ec07a818989bf55bea9e0dfc4a595977d841bdbb) (event-loop: reuse idle callback buffer)
+
 ### This is a personal fork of Hyprland with the express purpose of enabling global tearing, meaning EVERYTHING will tear in regular desktop usage, including the cursor.
 
 > [!NOTE]
